@@ -189,8 +189,9 @@ func serve(cfg *config.Config) error {
 		return err
 	}
 	defer pool.Close()
+	allowFakeIP := cfg.AllowLoopbackUpstreams && (os.Getenv("OCS_TIKU_ALLOW_FAKE_IP") == "1" || strings.EqualFold(os.Getenv("OCS_TIKU_ALLOW_FAKE_IP"), "true"))
 	client, err := modelclient.NewWithOptions(modelclient.Options{
-		AllowLoopback: cfg.AllowLoopbackUpstreams, CAFile: cfg.UpstreamCAFile, Timeout: cfg.Timeout(),
+		AllowLoopback: cfg.AllowLoopbackUpstreams, AllowFakeIP: allowFakeIP, CAFile: cfg.UpstreamCAFile, Timeout: cfg.Timeout(),
 	})
 	if err != nil {
 		return err

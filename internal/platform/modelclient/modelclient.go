@@ -58,8 +58,10 @@ type Call struct {
 
 type Options struct {
 	AllowLoopback bool
-	CAFile        string
-	Timeout       time.Duration
+	// AllowFakeIP 仅在本地测试模式配合 allow_loopback_upstreams 显式启用，放行 198.18.0.0/15 TUN Fake-IP。
+	AllowFakeIP bool
+	CAFile      string
+	Timeout     time.Duration
 }
 
 type Client struct {
@@ -93,7 +95,7 @@ func NewWithOptions(opts Options) (*Client, error) {
 	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
 		// 不使用环境代理，避免代理绕过目标 IP 校验。
-		DialContext:         guardedDial(dialer, opts.AllowLoopback),
+		DialContext:         guardedDialWithOptions(net.DefaultResolver.LookupIPAddr, dialer.DialContext, opts.AllowLoopback, opts.AllowFakeIP),
 		TLSClientConfig:     tlsConfig,
 		TLSHandshakeTimeout: 10 * time.Second,
 		// 头超时不能短于整体截止时间：推理模型在出首字节前可能长时间无响应。
@@ -171,11 +173,17 @@ var blockedUpstreamRanges = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),
 }
 
+var fakeIPRange = netip.MustParsePrefix("198.18.0.0/15")
+
 func guardedDial(dialer *net.Dialer, allowLoopback bool) func(context.Context, string, string) (net.Conn, error) {
 	return guardedDialWith(net.DefaultResolver.LookupIPAddr, dialer.DialContext, allowLoopback)
 }
 
 func guardedDialWith(resolve func(context.Context, string) ([]net.IPAddr, error), dial func(context.Context, string, string) (net.Conn, error), allowLoopback bool) func(context.Context, string, string) (net.Conn, error) {
+	return guardedDialWithOptions(resolve, dial, allowLoopback, false)
+}
+
+func guardedDialWithOptions(resolve func(context.Context, string) ([]net.IPAddr, error), dial func(context.Context, string, string) (net.Conn, error), allowLoopback, allowFakeIP bool) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
@@ -190,7 +198,7 @@ func guardedDialWith(resolve func(context.Context, string) ([]net.IPAddr, error)
 		}
 		attempted := false
 		for _, item := range ips {
-			if !allowedUpstreamIP(item.IP, allowLoopback) {
+			if !allowedUpstreamIPWithOptions(item.IP, allowLoopback, allowFakeIP) {
 				continue
 			}
 			attempted = true
@@ -210,6 +218,10 @@ func guardedDialWith(resolve func(context.Context, string) ([]net.IPAddr, error)
 }
 
 func allowedUpstreamIP(ip net.IP, allowLoopback bool) bool {
+	return allowedUpstreamIPWithOptions(ip, allowLoopback, false)
+}
+
+func allowedUpstreamIPWithOptions(ip net.IP, allowLoopback, allowFakeIP bool) bool {
 	if ip.IsLoopback() {
 		return allowLoopback
 	}
@@ -220,8 +232,12 @@ func allowedUpstreamIP(ip net.IP, allowLoopback bool) bool {
 	if !ok {
 		return false
 	}
+	unmapped := addr.Unmap()
+	if allowFakeIP && fakeIPRange.Contains(unmapped) {
+		return true
+	}
 	for _, prefix := range blockedUpstreamRanges {
-		if prefix.Contains(addr.Unmap()) {
+		if prefix.Contains(unmapped) {
 			return false
 		}
 	}

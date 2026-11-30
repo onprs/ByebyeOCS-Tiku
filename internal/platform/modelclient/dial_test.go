@@ -44,4 +44,15 @@ func TestAllowedUpstreamIP(t *testing.T) {
 	if !allowedUpstreamIP(net.ParseIP("127.0.0.1"), true) || !allowedUpstreamIP(net.ParseIP("1.1.1.1"), false) {
 		t.Fatal("可用地址被错误拒绝")
 	}
+	if allowedUpstreamIPWithOptions(net.ParseIP("198.18.0.21"), false, false) {
+		t.Fatal("默认不应允许 Fake-IP")
+	}
+	if !allowedUpstreamIPWithOptions(net.ParseIP("198.18.0.21"), false, true) {
+		t.Fatal("开启 AllowFakeIP 时应允许 198.18.0.0/15")
+	}
+	for _, value := range []string{"127.0.0.1", "10.1.2.3", "169.254.169.254", "192.168.1.1", "100.64.1.2"} {
+		if allowedUpstreamIPWithOptions(net.ParseIP(value), false, true) {
+			t.Fatalf("开启 AllowFakeIP 时仍应拒绝私网/回环地址：%s", value)
+		}
+	}
 }
