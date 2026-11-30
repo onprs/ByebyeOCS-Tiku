@@ -52,6 +52,7 @@ type Call struct {
 	System          string
 	Prompt          string
 	Images          []normalize.Image
+	Audios          []normalize.Audio
 	MaxOutputTokens int
 	Temperature     float64
 }
@@ -256,11 +257,14 @@ func (c *Client) Chat(ctx context.Context, call Call) (Result, error) {
 	model := engine.ModelConfig{Model: call.Model}
 	text := call.Prompt
 	var content any = text
-	if len(call.Images) > 0 {
-		parts := make([]engine.ContentPart, 0, len(call.Images)+1)
+	if len(call.Images) > 0 || len(call.Audios) > 0 {
+		parts := make([]engine.ContentPart, 0, len(call.Images)+len(call.Audios)+1)
 		parts = append(parts, engine.TextPart(text))
 		for _, img := range call.Images {
 			parts = append(parts, engine.ImagePart(img.Data))
+		}
+		for _, aud := range call.Audios {
+			parts = append(parts, engine.AudioPart(aud.Data, aud.MIME, aud.Format))
 		}
 		content = parts
 	}

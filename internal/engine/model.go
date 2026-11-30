@@ -46,14 +46,22 @@ type ChatMessage struct {
 
 // ContentPart 是多模态消息的一部分。
 type ContentPart struct {
-	Type     string    `json:"type"`
-	Text     string    `json:"text,omitempty"`
-	ImageURL *ImageURL `json:"image_url,omitempty"`
+	Type       string      `json:"type"`
+	Text       string      `json:"text,omitempty"`
+	ImageURL   *ImageURL   `json:"image_url,omitempty"`
+	InputAudio *InputAudio `json:"input_audio,omitempty"`
 }
 
 // ImageURL 是 data URL 形式的图片。
 type ImageURL struct {
 	URL string `json:"url"`
+}
+
+// InputAudio 是内联音频片段。
+type InputAudio struct {
+	Data     string `json:"data"`
+	Format   string `json:"format"`
+	MIMEType string `json:"mime_type,omitempty"`
 }
 
 // TextPart 构造文本片段。
@@ -63,6 +71,24 @@ func TextPart(s string) ContentPart { return ContentPart{Type: "text", Text: s} 
 func ImagePart(data []byte) ContentPart {
 	mime := http.DetectContentType(data)
 	return ContentPart{Type: "image_url", ImageURL: &ImageURL{URL: "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)}}
+}
+
+// AudioPart 构造内联音频片段；MIME 或格式为空时按文件头魔数推断。
+func AudioPart(data []byte, mime, format string) ContentPart {
+	if mime == "" || format == "" {
+		snippedMIME, snippedFormat, err := SniffAudioFormat(data)
+		if err == nil {
+			mime, format = snippedMIME, snippedFormat
+		}
+	}
+	return ContentPart{
+		Type: "input_audio",
+		InputAudio: &InputAudio{
+			Data:     base64.StdEncoding.EncodeToString(data),
+			Format:   format,
+			MIMEType: mime,
+		},
+	}
 }
 
 // TokenUsage 是服务端返回的 token 事实。Present 表示上游是否给出 usage；
@@ -100,11 +126,11 @@ func (c *Client) Chat(ctx context.Context, service ServiceConfig, model ModelCon
 	if err != nil {
 		return Result{}, ModelError(err)
 	}
-	input, err := ToEinoMessages(messages)
+	input, err := ToEinoMessagesForProtocol(service.Protocol, messages)
 	if err != nil {
 		return Result{}, &Error{Code: "invalid_request", Message: err.Error(), Err: err}
 	}
-	output, err := client.Generate(ctx, input, responseOptions(service)...)
+	output, err := client.Generate(ctx, input, callOptions(service)...)
 	if err != nil {
 		return Result{}, ModelError(err)
 	}
@@ -125,28 +151,102 @@ const (
 	cacheWriteValueKey    = "ocs_cache_write_tokens"
 )
 
-// responseOptions 让 OpenAI 兼容调用保留 raw body 中 usage 和缓存分项的存在状态。
+// callOptions 让 OpenAI 兼容调用修正音频 format 并保留 raw body 中 usage 和缓存分项的存在状态。
 // eino 会把缺失数值补成 0，不能据此把未知缓存用量当作没有缓存用量。
-func responseOptions(service ServiceConfig) []einomodel.Option {
+func callOptions(service ServiceConfig) []einomodel.Option {
 	if service.Protocol != ProtocolOpenAIChat {
 		return nil
 	}
-	return []einomodel.Option{einoopenai.WithResponseMessageModifier(func(_ context.Context, message *schema.Message, rawBody []byte) (*schema.Message, error) {
-		if message == nil {
+	return []einomodel.Option{
+		einoopenai.WithRequestPayloadModifier(fixOpenAIAudioPayload),
+		einoopenai.WithResponseMessageModifier(func(_ context.Context, message *schema.Message, rawBody []byte) (*schema.Message, error) {
+			if message == nil {
+				return message, nil
+			}
+			present := usageFieldsPresent(rawBody)
+			cacheReadTokens, cacheReadPresent, cacheWriteTokens, cacheWritePresent := usageCacheFields(rawBody)
+			if message.Extra == nil {
+				message.Extra = map[string]any{}
+			}
+			message.Extra[usagePresenceKey] = present
+			message.Extra[cacheReadPresenceKey] = cacheReadPresent
+			message.Extra[cacheWritePresenceKey] = cacheWritePresent
+			message.Extra[cacheReadValueKey] = cacheReadTokens
+			message.Extra[cacheWriteValueKey] = cacheWriteTokens
 			return message, nil
+		}),
+	}
+}
+
+func fixOpenAIAudioPayload(_ context.Context, msgs []*schema.Message, rawBody []byte) ([]byte, error) {
+	var formats []string
+	for _, msg := range msgs {
+		if msg == nil {
+			continue
 		}
-		present := usageFieldsPresent(rawBody)
-		cacheReadTokens, cacheReadPresent, cacheWriteTokens, cacheWritePresent := usageCacheFields(rawBody)
-		if message.Extra == nil {
-			message.Extra = map[string]any{}
+		for _, part := range msg.UserInputMultiContent {
+			if part.Type == schema.ChatMessagePartTypeAudioURL {
+				if format, ok := part.Extra[openAIAudioFormatKey].(string); ok && format != "" {
+					formats = append(formats, format)
+				}
+			}
 		}
-		message.Extra[usagePresenceKey] = present
-		message.Extra[cacheReadPresenceKey] = cacheReadPresent
-		message.Extra[cacheWritePresenceKey] = cacheWritePresent
-		message.Extra[cacheReadValueKey] = cacheReadTokens
-		message.Extra[cacheWriteValueKey] = cacheWriteTokens
-		return message, nil
-	})}
+	}
+	if len(formats) == 0 {
+		return rawBody, nil
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(rawBody, &payload); err != nil {
+		return nil, err
+	}
+	var messages []map[string]json.RawMessage
+	if err := json.Unmarshal(payload["messages"], &messages); err != nil {
+		return nil, err
+	}
+	formatIndex := 0
+	for msgIdx := range messages {
+		rawContent := messages[msgIdx]["content"]
+		if len(rawContent) == 0 || rawContent[0] != '[' {
+			continue
+		}
+		var parts []map[string]json.RawMessage
+		if err := json.Unmarshal(rawContent, &parts); err != nil {
+			continue
+		}
+		changed := false
+		for partIdx := range parts {
+			var partType string
+			if json.Unmarshal(parts[partIdx]["type"], &partType) != nil || partType != "input_audio" {
+				continue
+			}
+			if formatIndex >= len(formats) {
+				break
+			}
+			var audioObj map[string]json.RawMessage
+			if json.Unmarshal(parts[partIdx]["input_audio"], &audioObj) == nil && audioObj != nil {
+				encodedFormat, err := json.Marshal(formats[formatIndex])
+				if err == nil {
+					audioObj["format"] = encodedFormat
+					if encodedAudio, err := json.Marshal(audioObj); err == nil {
+						parts[partIdx]["input_audio"] = encodedAudio
+						changed = true
+					}
+				}
+			}
+			formatIndex++
+		}
+		if changed {
+			if encodedParts, err := json.Marshal(parts); err == nil {
+				messages[msgIdx]["content"] = encodedParts
+			}
+		}
+	}
+	encodedMessages, err := json.Marshal(messages)
+	if err != nil {
+		return nil, err
+	}
+	payload["messages"] = encodedMessages
+	return json.Marshal(payload)
 }
 
 // usageFieldsPresent 要求 prompt/completion/total 三个字段都存在且非 null。

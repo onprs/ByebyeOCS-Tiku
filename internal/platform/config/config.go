@@ -27,6 +27,8 @@ const (
 	DefaultMaxImages               = 8
 	DefaultMaxImageBytes           = 5 << 20
 	DefaultMaxImagePixels          = 16000000
+	DefaultMaxAudios               = 4
+	DefaultMaxAudioBytes           = 12 << 20
 	DefaultMaxOutputTokens         = 32768
 	DefaultConcurrency             = 2
 	DefaultTimeout                 = 90 * time.Second
@@ -44,6 +46,8 @@ type Limits struct {
 	MaxImages       int   `json:"max_images"`
 	MaxImageBytes   int64 `json:"max_image_bytes"`
 	MaxImagePixels  int64 `json:"max_image_pixels"`
+	MaxAudios       int   `json:"max_audios,omitempty"`
+	MaxAudioBytes   int64 `json:"max_audio_bytes,omitempty"`
 	MaxOutputTokens int   `json:"max_output_tokens"`
 	Concurrency     int   `json:"concurrency"`
 	TimeoutSeconds  int   `json:"timeout_seconds"`
@@ -77,6 +81,7 @@ type Model struct {
 	Model           string `json:"model"`
 	APIKeyFile      string `json:"api_key_file,omitempty"`
 	Vision          bool   `json:"vision"`
+	Audio           bool   `json:"audio"`
 	ToolCall        bool   `json:"tool_call"`
 	Reasoning       bool   `json:"reasoning"`
 	Context         int    `json:"context"`
@@ -114,6 +119,7 @@ type Config struct {
 	UpstreamCAFile         string       `json:"upstream_ca_file"`
 	DefaultModelID         string       `json:"default_model_id"`
 	CaptionModelID         string       `json:"caption_model_id"`
+	AudioModelID           string       `json:"audio_model_id,omitempty"`
 	AllowLoopbackUpstreams bool         `json:"allow_loopback_upstreams"`
 	PromptVersion          string       `json:"prompt_version"`
 	NormalizationVersion   string       `json:"normalization_version"`
@@ -140,6 +146,12 @@ func applyDefaults(c *Config) {
 	}
 	if c.Limits.MaxImagePixels <= 0 {
 		c.Limits.MaxImagePixels = DefaultMaxImagePixels
+	}
+	if c.Limits.MaxAudios <= 0 {
+		c.Limits.MaxAudios = DefaultMaxAudios
+	}
+	if c.Limits.MaxAudioBytes <= 0 {
+		c.Limits.MaxAudioBytes = DefaultMaxAudioBytes
 	}
 	if c.Limits.MaxOutputTokens <= 0 {
 		c.Limits.MaxOutputTokens = DefaultMaxOutputTokens
@@ -252,6 +264,12 @@ func (c *Config) Validate() error {
 	if c.Limits.MaxImagePixels < 1 || c.Limits.MaxImagePixels > 16000000 {
 		return errors.New("max_image_pixels 必须在 1 到 16000000 之间")
 	}
+	if c.Limits.MaxAudios < 0 || c.Limits.MaxAudios > 8 {
+		return errors.New("max_audios 必须在 1 到 8 之间；省略时使用默认值")
+	}
+	if c.Limits.MaxAudioBytes < 0 || c.Limits.MaxAudioBytes > 20<<20 {
+		return errors.New("max_audio_bytes 必须在 1 B 到 20 MiB 之间；省略时使用默认值")
+	}
 	if c.Limits.MaxOutputTokens < 1 || c.Limits.MaxOutputTokens > 32768 {
 		return errors.New("max_output_tokens 必须在 1 到 32768 之间")
 	}
@@ -357,6 +375,9 @@ func (c *Config) Validate() error {
 	}
 	if c.CaptionModelID != "" && !seen[c.CaptionModelID] {
 		return errors.New("caption_model_id 未在 models 中定义")
+	}
+	if c.AudioModelID != "" && !seen[c.AudioModelID] {
+		return errors.New("audio_model_id 未在 models 中定义")
 	}
 	return nil
 }
@@ -529,6 +550,9 @@ func (m *Model) Capabilities() []string {
 	if m.Vision {
 		result = append(result, "vision")
 	}
+	if m.Audio {
+		result = append(result, "audio")
+	}
 	if m.ToolCall {
 		result = append(result, "tool_call")
 	}
@@ -538,7 +562,7 @@ func (m *Model) Capabilities() []string {
 // Profile 返回共享核心使用的模型能力画像。
 func (m *Model) Profile() engine.Capability {
 	return engine.Capability{
-		Vision: m.Vision, ToolCall: m.ToolCall, Reasoning: m.Reasoning, Context: m.Context,
+		Vision: m.Vision, Audio: m.Audio, ToolCall: m.ToolCall, Reasoning: m.Reasoning, Context: m.Context,
 		Matched: true, Method: "config", Entry: m.ID,
 	}
 }

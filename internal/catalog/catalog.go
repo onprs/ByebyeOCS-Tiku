@@ -47,6 +47,7 @@ type Snapshot struct {
 type SnapshotEntry struct {
 	Name      string `json:"name,omitempty"`
 	Vision    bool   `json:"vision,omitempty"`
+	Audio     bool   `json:"audio,omitempty"`
 	ToolCall  bool   `json:"tool,omitempty"`
 	Reasoning bool   `json:"reasoning,omitempty"`
 	Context   int    `json:"context,omitempty"`
@@ -61,6 +62,7 @@ type Entry struct {
 	Model     string
 	Name      string
 	Vision    bool
+	Audio     bool
 	ToolCall  bool
 	Reasoning bool
 	Context   int
@@ -113,7 +115,7 @@ func Load(data []byte) (*Catalog, error) {
 	}
 	for id, item := range snapshot.Models {
 		entry := Entry{
-			ID: id, Name: item.Name, Vision: item.Vision, ToolCall: item.ToolCall,
+			ID: id, Name: item.Name, Vision: item.Vision, Audio: item.Audio, ToolCall: item.ToolCall,
 			Reasoning: item.Reasoning, Context: item.Context, Canonical: item.Canonical,
 			Spec: item.Spec,
 		}

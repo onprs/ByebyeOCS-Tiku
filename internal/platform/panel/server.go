@@ -328,10 +328,10 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request, current session)
 		}
 		items = append(items, map[string]any{"id": model.ID, "display_name": model.DisplayName, "capabilities": model.Capabilities, "enabled": model.Enabled, "health": model.Health,
 			"provider_id": configured.ProviderID, "protocol": configured.Protocol, "vendor": configured.Vendor, "base_url": configured.BaseURL,
-			"upstream_model": configured.Model, "vision": configured.Vision, "tool_call": configured.ToolCall,
+			"upstream_model": configured.Model, "vision": configured.Vision, "audio": configured.Audio, "tool_call": configured.ToolCall,
 			"reasoning": configured.Reasoning, "context": configured.Context, "max_output_tokens": configured.MaxOutputTokens,
 			"key_configured": configured.APIKeyFile != "", "locked": configured.Disabled,
-			"is_caption": s.registry.CaptionID() == model.ID, "last_test": last[model.ID]})
+			"is_caption": s.registry.CaptionID() == model.ID, "is_audio": s.registry.AudioID() == model.ID, "last_test": last[model.ID]})
 	}
 	jsonResponse(w, 200, map[string]any{"items": items})
 }

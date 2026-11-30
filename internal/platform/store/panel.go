@@ -294,8 +294,10 @@ func (s *Store) PanelInvalidate(ctx context.Context, actor, entryID, reason stri
 		return false, err
 	}
 	defer rollback(tx)
-	var id string
-	if err := tx.QueryRow(ctx, `SELECT id::text FROM tiku.cache_entries WHERE id=$1 FOR UPDATE`, entryID).Scan(&id); err != nil {
+	var id, scope, scopeKeyHash string
+	var audioDigests []string
+	if err := tx.QueryRow(ctx, `SELECT id::text, scope, scope_key_hash, audio_digests FROM tiku.cache_entries WHERE id=$1 FOR UPDATE`, entryID).
+		Scan(&id, &scope, &scopeKeyHash, &audioDigests); err != nil {
 		return false, err
 	}
 	tag, err := tx.Exec(ctx, `UPDATE tiku.cache_entries SET invalidated_at=now(),invalidation_reason=$2,invalidated_by=$3
@@ -304,6 +306,14 @@ func (s *Store) PanelInvalidate(ctx context.Context, actor, entryID, reason stri
 		return false, err
 	}
 	invalidated := tag.RowsAffected() == 1
+	if invalidated && len(audioDigests) > 0 {
+		if _, err := tx.Exec(ctx, `UPDATE tiku.audio_transcriptions
+ SET invalidated_at=now(),invalidation_reason=$4,invalidated_by=$5
+ WHERE invalidated_at IS NULL AND scope=$1 AND scope_key_hash=$2 AND audio_digest=ANY($3)`,
+			scope, scopeKeyHash, audioDigests, reason, "panel:"+actor); err != nil {
+			return false, err
+		}
+	}
 	if err := recordPanelAudit(ctx, tx, actor, "cache.invalidate", id, map[string]any{"reason": reason, "invalidated": invalidated}); err != nil {
 		return false, err
 	}

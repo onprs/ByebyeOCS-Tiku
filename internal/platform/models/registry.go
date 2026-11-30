@@ -17,6 +17,7 @@ type Registry struct {
 	keys      map[string]string
 	defaultID string
 	captionID string
+	audioID   string
 }
 
 func New(items []config.Model, keys map[string]string) *Registry {
@@ -57,9 +58,15 @@ func (r *Registry) Resolve(id string) (*config.Model, string) {
 
 // ResolveForAnswer 一次读取回答模型及需要的图片转述模型，保持缓存与调用使用同一快照。
 func (r *Registry) ResolveForAnswer(id string, withImages bool) (*config.Model, string, *config.Model, string) {
+	model, key, caption, captionKey, _, _ := r.ResolveForMedia(id, withImages, false)
+	return model, key, caption, captionKey
+}
+
+// ResolveForMedia 一次读取回答模型及需要的图片转述、音频转写模型，保持缓存与调用使用同一快照。
+func (r *Registry) ResolveForMedia(id string, withImages, withAudios bool) (*config.Model, string, *config.Model, string, *config.Model, string) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	var model, caption *config.Model
+	var model, caption, audio *config.Model
 	for i := range r.models {
 		if r.models[i].ID == id {
 			item := r.models[i]
@@ -68,7 +75,7 @@ func (r *Registry) ResolveForAnswer(id string, withImages bool) (*config.Model, 
 		}
 	}
 	if model == nil {
-		return nil, "", nil, ""
+		return nil, "", nil, "", nil, ""
 	}
 	if withImages && !model.Vision && r.captionID != "" {
 		for i := range r.models {
@@ -79,11 +86,24 @@ func (r *Registry) ResolveForAnswer(id string, withImages bool) (*config.Model, 
 			}
 		}
 	}
+	if withAudios && !model.Audio && r.audioID != "" {
+		for i := range r.models {
+			if r.models[i].ID == r.audioID {
+				item := r.models[i]
+				audio = &item
+				break
+			}
+		}
+	}
 	captionKey := ""
 	if caption != nil {
 		captionKey = r.keys[caption.ID]
 	}
-	return model, r.keys[id], caption, captionKey
+	audioKey := ""
+	if audio != nil {
+		audioKey = r.keys[audio.ID]
+	}
+	return model, r.keys[id], caption, captionKey, audio, audioKey
 }
 
 func (r *Registry) Key(id string) string {
@@ -93,8 +113,12 @@ func (r *Registry) Key(id string) string {
 }
 
 func (r *Registry) SetDefaults(defaultID, captionID string) {
+	r.SetDefaultSlots(defaultID, captionID, "")
+}
+
+func (r *Registry) SetDefaultSlots(defaultID, captionID, audioID string) {
 	r.mu.Lock()
-	r.defaultID, r.captionID = defaultID, captionID
+	r.defaultID, r.captionID, r.audioID = defaultID, captionID, audioID
 	r.mu.Unlock()
 }
 
@@ -110,16 +134,26 @@ func (r *Registry) CaptionID() string {
 	return r.captionID
 }
 
+func (r *Registry) AudioID() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.audioID
+}
+
 // Replace 校验非空标识唯一后原子替换模型与密钥快照。
 func (r *Registry) Replace(items []config.Model, keys map[string]string) error {
-	return r.replace(items, keys, nil, nil)
+	return r.replace(items, keys, nil, nil, nil)
 }
 
 func (r *Registry) ReplaceWithDefaults(items []config.Model, keys map[string]string, defaultID, captionID string) error {
-	return r.replace(items, keys, &defaultID, &captionID)
+	return r.replace(items, keys, &defaultID, &captionID, nil)
 }
 
-func (r *Registry) replace(items []config.Model, keys map[string]string, defaultID, captionID *string) error {
+func (r *Registry) ReplaceWithDefaultSlots(items []config.Model, keys map[string]string, defaultID, captionID, audioID string) error {
+	return r.replace(items, keys, &defaultID, &captionID, &audioID)
+}
+
+func (r *Registry) replace(items []config.Model, keys map[string]string, defaultID, captionID, audioID *string) error {
 	seen := make(map[string]bool, len(items))
 	for _, item := range items {
 		if item.ID == "" || seen[item.ID] {
@@ -137,6 +171,9 @@ func (r *Registry) replace(items []config.Model, keys map[string]string, default
 	r.models, r.keys = copied, keyCopy
 	if defaultID != nil && captionID != nil {
 		r.defaultID, r.captionID = *defaultID, *captionID
+	}
+	if audioID != nil {
+		r.audioID = *audioID
 	}
 	r.mu.Unlock()
 	return nil

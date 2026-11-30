@@ -22,6 +22,7 @@ type QuestionInput struct {
 	Options string   `json:"options"`
 	Type    string   `json:"type"`
 	Images  []string `json:"images"`
+	Audios  []string `json:"audios,omitempty"`
 }
 
 type Budget struct {
@@ -53,6 +54,7 @@ type ModelInfo struct {
 
 type CapabilityProfile struct {
 	Vision    bool `json:"vision"`
+	Audio     bool `json:"audio"`
 	ToolCall  bool `json:"tool_call"`
 	Reasoning bool `json:"reasoning"`
 	Context   int  `json:"context"`
@@ -156,7 +158,7 @@ func New(cfg *config.Config, st *store.Store, keys map[string]string, client *mo
 
 // NewWithRegistry 使用与维护面板共享的模型注册表，支持配置热更新。
 func NewWithRegistry(cfg *config.Config, st *store.Store, registry *models.Registry, client *modelclient.Client) *Service {
-	registry.SetDefaults(cfg.DefaultModelID, cfg.CaptionModelID)
+	registry.SetDefaultSlots(cfg.DefaultModelID, cfg.CaptionModelID, cfg.AudioModelID)
 	return &Service{
 		cfg: cfg, store: st, models: registry, client: client,
 		sem: make(chan struct{}, cfg.Limits.Concurrency),
@@ -178,7 +180,7 @@ func (s *Service) Answer(ctx context.Context, req Request, idempotencyKey string
 	if err != nil {
 		return nil, err
 	}
-	model, modelKey, caption, captionKey := s.models.ResolveForAnswer(model.ID, len(prepared.Images) > 0)
+	model, modelKey, caption, captionKey, audioModel, audioKey := s.models.ResolveForMedia(model.ID, len(prepared.Images) > 0, len(prepared.Audios) > 0)
 	if model == nil {
 		return nil, newError("model_not_configured", "模型条目不存在或未配置", 503, false)
 	}
@@ -186,7 +188,7 @@ func (s *Service) Answer(ctx context.Context, req Request, idempotencyKey string
 	if req.Budget.MaxOutputTokens > 0 && req.Budget.MaxOutputTokens < effectiveBudget {
 		effectiveBudget = req.Budget.MaxOutputTokens
 	}
-	key = store.Hash(fmt.Sprintf("%s:config:%s:budget:%d", key, cacheConfiguration(model, modelKey, caption, captionKey), effectiveBudget))
+	key = store.Hash(fmt.Sprintf("%s:config:%s:budget:%d", key, cacheConfiguration(model, modelKey, caption, captionKey, audioModel, audioKey), effectiveBudget))
 	fingerprint := fingerprint(req, idempotencyKey)
 	// 模型停用与声明参数都在写入请求记录前判定：这里既不调用模型，也不留下
 	// 终态幂等记录；管理员恢复配置或启用模型后，同一请求键可以重新执行。
@@ -207,7 +209,7 @@ func (s *Service) Answer(ctx context.Context, req Request, idempotencyKey string
 	if !created {
 		return s.replay(ctx, record, idempotencyKey, req.RequestID, fingerprint)
 	}
-	resp, err := s.execute(ctx, req, model, modelKey, caption, captionKey, prepared, key, scopeHash, idempotencyKey)
+	resp, err := s.execute(ctx, req, model, modelKey, caption, captionKey, audioModel, audioKey, prepared, key, scopeHash, idempotencyKey)
 	if err != nil {
 		code := AsError(err).Code
 		// 超时/取消可能已产生上游费用：保留 unknown 事实，禁止同键自动重放。
@@ -250,10 +252,11 @@ func (s *Service) pendingStale(record *store.RequestRecord) bool {
 }
 
 // cacheConfiguration 只把配置与密钥摘要用于缓存隔离，不保存或返回密钥内容。
-func cacheConfiguration(model *config.Model, modelKey string, caption *config.Model, captionKey string) string {
+func cacheConfiguration(model *config.Model, modelKey string, caption *config.Model, captionKey string, audioModel *config.Model, audioKey string) string {
 	type profile struct {
 		Protocol, Vendor, BaseURL, Model, Key string
 		Vision                                bool
+		Audio                                 bool `json:"Audio,omitempty"`
 		MaxOutputTokens                       int
 	}
 	makeProfile := func(item *config.Model, key string) *profile {
@@ -261,13 +264,21 @@ func cacheConfiguration(model *config.Model, modelKey string, caption *config.Mo
 			return nil
 		}
 		return &profile{Protocol: item.Protocol, Vendor: item.Vendor, BaseURL: item.BaseURL,
-			Model: item.Model, Key: store.Hash(key), Vision: item.Vision, MaxOutputTokens: item.MaxOutputTokens}
+			Model: item.Model, Key: store.Hash(key), Vision: item.Vision, Audio: item.Audio, MaxOutputTokens: item.MaxOutputTokens}
 	}
 	data, _ := json.Marshal(struct {
 		Model   *profile `json:"model"`
 		Caption *profile `json:"caption"`
-	}{makeProfile(model, modelKey), makeProfile(caption, captionKey)})
+		Audio   *profile `json:"audio,omitempty"`
+	}{makeProfile(model, modelKey), makeProfile(caption, captionKey), makeProfile(audioModel, audioKey)})
 	return store.Hash(string(data))
+}
+
+func audioTranscriptionCacheKey(scope, scopeHash, audioDigest string, audioModel *config.Model, audioKey, promptVersion string, ttlDays int) string {
+	modelFingerprint := store.Hash(fmt.Sprintf("%s|%s|%s|%s|%s|%d",
+		audioModel.Protocol, audioModel.Vendor, audioModel.BaseURL, audioModel.Model, store.Hash(audioKey), audioModel.MaxOutputTokens))
+	return store.Hash(fmt.Sprintf("tiku-audio-transcribe-v1:%s:%s:%s:%s:%s:%d",
+		scope, scopeHash, audioDigest, modelFingerprint, promptVersion, ttlDays))
 }
 
 func fingerprint(req Request, key string) string {
@@ -333,6 +344,8 @@ func errorFromCode(code string) error {
 		return newError(code, "模型服务不可用", 503, true)
 	case "vision_unsupported":
 		return newError(code, "当前模型不支持图片，且未配置图片转述模型", 422, false)
+	case "audio_unsupported":
+		return newError(code, "当前模型不支持音频，且未配置音频转写模型", 422, false)
 	case "budget_exceeded":
 		return newError(code, "请求预算超过服务上限", 422, false)
 	case "upstream_timeout":
@@ -391,8 +404,9 @@ func (s *Service) validate(req Request) (*config.Model, normalize.Question, stri
 		// 与上游调用阶段的 model_unavailable 区分，调用方可安全重试。
 		return nil, normalize.Question{}, "", "", newError("model_not_configured", "模型条目不存在或未配置", 503, false)
 	}
-	prepared, err := normalize.Prepare(req.Question.Title, req.Question.Options, req.Question.Type, req.Question.Images, normalize.Limits{
+	prepared, err := normalize.PrepareWithMedia(req.Question.Title, req.Question.Options, req.Question.Type, req.Question.Images, req.Question.Audios, normalize.Limits{
 		MaxImages: s.cfg.Limits.MaxImages, MaxImageBytes: s.cfg.Limits.MaxImageBytes, MaxImagePixels: s.cfg.Limits.MaxImagePixels,
+		MaxAudios: s.cfg.Limits.MaxAudios, MaxAudioBytes: s.cfg.Limits.MaxAudioBytes,
 	})
 	if err != nil {
 		return nil, normalize.Question{}, "", "", newError("invalid_question", err.Error(), 422, false)
@@ -408,8 +422,8 @@ func (s *Service) validate(req Request) (*config.Model, normalize.Question, stri
 			fmt.Sprintf("输出预算不能超过 %d", s.cfg.Limits.MaxOutputTokens), 422, false)
 	}
 	scopeHash := normalize.ScopeKeyHash(req.CacheScope, req.CacheScopeKey)
-	key := normalize.CacheKey(model.ID, s.cfg.PromptVersion, s.answerNormalizationVersion(),
-		req.CacheScope, scopeHash, req.Question.Title, req.Question.Options, prepared.Type, prepared.Images)
+	key := normalize.CacheKeyWithMedia(model.ID, s.cfg.PromptVersion, s.answerNormalizationVersion(),
+		req.CacheScope, scopeHash, req.Question.Title, req.Question.Options, prepared.Type, prepared.Images, prepared.Audios)
 	if req.CachePolicy != nil {
 		// 不同保留期分开缓存；新策略不会复用旧策略留下的长有效期条目。
 		key = store.Hash(fmt.Sprintf("%s:ttl:%d", key, req.CachePolicy.TTLDays))
@@ -417,7 +431,16 @@ func (s *Service) validate(req Request) (*config.Model, normalize.Question, stri
 	return model, prepared, key, scopeHash, nil
 }
 
-func (s *Service) execute(ctx context.Context, req Request, model *config.Model, modelKey string, caption *config.Model, captionKey string, prepared normalize.Question, cacheKey, scopeHash, idemKey string) (*Response, error) {
+type solveOptions struct {
+	mode       string
+	allowCache bool
+	ttlDays    int
+	scope      string
+	scopeHash  string
+	requestID  string
+}
+
+func (s *Service) execute(ctx context.Context, req Request, model *config.Model, modelKey string, caption *config.Model, captionKey string, audioModel *config.Model, audioKey string, prepared normalize.Question, cacheKey, scopeHash, idemKey string) (*Response, error) {
 	start := s.now()
 	allowCache, ttlDays := true, s.cfg.Cache.TTLDays
 	if req.CachePolicy != nil {
@@ -457,7 +480,9 @@ func (s *Service) execute(ctx context.Context, req Request, model *config.Model,
 		return nil, newError("request_cancelled", "请求已取消，模型尚未调用", 499, false)
 	}
 
-	answer, usage, solveErr := s.solve(callCtx, model, modelKey, caption, captionKey, prepared, req.Budget.MaxOutputTokens)
+	answer, usage, solveErr := s.solve(callCtx, model, modelKey, caption, captionKey, audioModel, audioKey, prepared, req.Budget.MaxOutputTokens, solveOptions{
+		mode: req.Mode, allowCache: allowCache, ttlDays: ttlDays, scope: req.CacheScope, scopeHash: scopeHash, requestID: req.RequestID,
+	})
 	latency := time.Since(start).Milliseconds()
 	// 即使后续调用失败，也保留已经发生的模型调用事实。
 	callsCtx, cancelCalls := persistContext(ctx)
@@ -506,6 +531,7 @@ func (s *Service) execute(ctx context.Context, req Request, model *config.Model,
 			Scope: req.CacheScope, ScopeKeyHash: scopeHash,
 			QuestionTitle: prepared.TitleText, QuestionOptions: normalize.CanonicalOptions(prepared.Options),
 			QuestionType: prepared.Type, ImagesDigest: normalize.ImagesDigest(prepared.Images),
+			AudiosDigest: normalize.AudiosDigest(prepared.Audios), AudioDigests: normalize.AudioDigestList(prepared.Audios),
 			Answer: answer, SourceRequestID: req.RequestID, ExpiresAt: expires,
 			MaxAge: time.Duration(ttlDays) * 24 * time.Hour,
 		})
@@ -514,12 +540,12 @@ func (s *Service) execute(ctx context.Context, req Request, model *config.Model,
 	return resp, nil
 }
 
-func (s *Service) solve(ctx context.Context, model *config.Model, modelKey string, caption *config.Model, captionKey string, q normalize.Question, budget int) (string, Usage, error) {
+func (s *Service) solve(ctx context.Context, model *config.Model, modelKey string, caption *config.Model, captionKey string, audioModel *config.Model, audioKey string, q normalize.Question, budget int, opts solveOptions) (string, Usage, error) {
 	maxTokens := model.EffectiveMaxOutputTokens(s.cfg.Limits.MaxOutputTokens)
 	if budget > 0 && budget < maxTokens {
 		maxTokens = budget
 	}
-	calls := make([]Call, 0, 2)
+	calls := make([]Call, 0, 3)
 	usage := Usage{Calls: calls, Complete: true}
 	var captions []string
 	if len(q.Images) > 0 && !model.Vision {
@@ -553,12 +579,71 @@ func (s *Service) solve(ctx context.Context, model *config.Model, modelKey strin
 			}
 		}
 	}
-	prompt := buildPrompt(q, captions)
+	var transcripts []string
+	if len(q.Audios) > 0 && !model.Audio {
+		if audioModel == nil {
+			return "", usage, newError("audio_unsupported", "当前模型不支持音频，且未配置音频转写模型", 422, false)
+		}
+		disabled, err := s.store.ModelDisabled(ctx, audioModel.ID)
+		if err != nil {
+			return "", usage, newError("internal_error", "无法读取音频转写模型状态", 500, false)
+		}
+		if disabled || audioModel.Disabled {
+			return "", usage, newError("model_disabled", "音频转写模型已下架", 409, false)
+		}
+		ttlDuration := time.Duration(opts.ttlDays) * 24 * time.Hour
+		for _, aud := range q.Audios {
+			var transKey string
+			if opts.allowCache && opts.ttlDays > 0 {
+				transKey = audioTranscriptionCacheKey(opts.scope, opts.scopeHash, aud.Digest, audioModel, audioKey, s.cfg.PromptVersion, opts.ttlDays)
+			}
+			if opts.mode == "cache_first" && opts.allowCache && transKey != "" {
+				now := s.now()
+				cached, lookupErr := s.store.LookupAudioTranscription(ctx, transKey, now)
+				if lookupErr == nil && cached != nil && cached.CreatedAt.Add(ttlDuration).After(now) {
+					transcripts = append(transcripts, fmt.Sprintf("[音频%d] %s", aud.Index, cached.Transcript))
+					continue
+				}
+			}
+			result, err := s.client.Chat(ctx, modelclient.Call{
+				Protocol: audioModel.Protocol, Vendor: audioModel.Vendor,
+				BaseURL: audioModel.BaseURL, APIKey: audioKey, Model: audioModel.Model,
+				System: "你只逐字转写音频中的说话内容、对话角色与关键信息，不回答题目、不补充解释。",
+				Prompt: "请准确转写这段题目音频的全部内容。", Audios: []normalize.Audio{aud},
+				MaxOutputTokens: minInt(2048, audioModel.EffectiveMaxOutputTokens(s.cfg.Limits.MaxOutputTokens)), Temperature: 0,
+			})
+			call := callFromResult("transcribe", audioModel.ID, result, err)
+			calls = append(calls, call)
+			if err != nil {
+				usage.Calls = calls
+				return "", usage, mapClientError(err)
+			}
+			usage.Complete = usage.Complete && result.Usage.Complete
+			text := strings.TrimSpace(result.Content)
+			if text == "" {
+				usage.Calls = calls
+				return "", usage, newError("empty_answer", "音频转写未返回有效内容", 502, true)
+			}
+			transcripts = append(transcripts, fmt.Sprintf("[音频%d] %s", aud.Index, text))
+			if opts.allowCache && result.Usage.Complete && transKey != "" {
+				persistCtx, cancelPersist := persistContext(ctx)
+				_ = s.store.PutAudioTranscription(persistCtx, store.AudioTranscription{
+					ID: store.NewUUID(), CacheKey: transKey, Scope: opts.scope, ScopeKeyHash: opts.scopeHash,
+					AudioDigest: aud.Digest, ModelID: audioModel.ID, PromptVersion: s.cfg.PromptVersion,
+					Transcript: text, SourceRequestID: opts.requestID,
+					ExpiresAt: s.now().Add(ttlDuration), MaxAge: ttlDuration,
+				})
+				cancelPersist()
+			}
+		}
+	}
+	prompt := buildPrompt(q, captions, transcripts)
 	result, err := s.client.Chat(ctx, modelclient.Call{
 		Protocol: model.Protocol, Vendor: model.Vendor,
 		BaseURL: model.BaseURL, APIKey: modelKey, Model: model.Model,
 		System: "你是学习通题库答题助手。请根据题目给出答案，输出 <answer>答案</answer>。",
-		Prompt: prompt, Images: pickImages(q.Images, model.Vision), MaxOutputTokens: maxTokens, Temperature: 0,
+		Prompt: prompt, Images: pickImages(q.Images, model.Vision), Audios: pickAudios(q.Audios, model.Audio),
+		MaxOutputTokens: maxTokens, Temperature: 0,
 	})
 	calls = append(calls, callFromResult("answer", model.ID, result, err))
 	usage.Calls = calls
@@ -589,11 +674,18 @@ func pickImages(images []normalize.Image, vision bool) []normalize.Image {
 	return images
 }
 
+func pickAudios(audios []normalize.Audio, audio bool) []normalize.Audio {
+	if !audio {
+		return nil
+	}
+	return audios
+}
+
 func modelInfo(model *config.Model) ModelInfo {
 	profile := model.Profile()
 	return ModelInfo{
 		OfferingID: model.ID, DisplayName: model.DisplayName, Capabilities: model.Capabilities(),
-		Profile: CapabilityProfile{Vision: profile.Vision, ToolCall: profile.ToolCall, Reasoning: profile.Reasoning, Context: profile.Context},
+		Profile: CapabilityProfile{Vision: profile.Vision, Audio: profile.Audio, ToolCall: profile.ToolCall, Reasoning: profile.Reasoning, Context: profile.Context},
 	}
 }
 
@@ -658,7 +750,7 @@ func mapClientError(err error) error {
 	return newError("model_unavailable", "模型服务不可用", 503, true)
 }
 
-func buildPrompt(q normalize.Question, captions []string) string {
+func buildPrompt(q normalize.Question, captions, transcripts []string) string {
 	label := map[string]string{"single": "单选题", "multiple": "多选题", "judgement": "判断题", "completion": "填空题", "shortanswer": "简答题"}[q.Type]
 	parts := []string{"题型：" + label, "题目：" + q.TitleText}
 	if q.Type != "completion" && q.Type != "shortanswer" && strings.TrimSpace(q.Options) != "" {
@@ -666,6 +758,9 @@ func buildPrompt(q normalize.Question, captions []string) string {
 	}
 	if len(captions) > 0 {
 		parts = append(parts, "图片转述：\n"+strings.Join(captions, "\n"))
+	}
+	if len(transcripts) > 0 {
+		parts = append(parts, "音频转写：\n"+strings.Join(transcripts, "\n"))
 	}
 	parts = append(parts, "请输出 <answer>答案</answer>")
 	return strings.Join(parts, "\n")
@@ -751,7 +846,7 @@ func (s *Service) Legacy(ctx context.Context, title, options, questionType strin
 	case <-callCtx.Done():
 		return "", "", newError("request_cancelled", "请求已取消，模型尚未调用", 499, false)
 	}
-	answer, usage, err := s.solve(callCtx, model, modelKey, caption, captionKey, prepared, 0)
+	answer, usage, err := s.solve(callCtx, model, modelKey, caption, captionKey, nil, "", prepared, 0, solveOptions{mode: "always_llm"})
 	if err != nil {
 		return "", "", err
 	}
@@ -791,7 +886,7 @@ func (s *Service) Models(ctx context.Context) ([]ModelView, error) {
 		}
 		result = append(result, ModelView{ID: model.ID, DisplayName: model.DisplayName,
 			Capabilities: model.Capabilities(), Enabled: !disabled, Health: health,
-			Profile: CapabilityProfile{Vision: model.Vision, ToolCall: model.ToolCall, Reasoning: model.Reasoning, Context: model.Context}})
+			Profile: CapabilityProfile{Vision: model.Vision, Audio: model.Audio, ToolCall: model.ToolCall, Reasoning: model.Reasoning, Context: model.Context}})
 	}
 	return result, nil
 }

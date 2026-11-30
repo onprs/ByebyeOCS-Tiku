@@ -38,7 +38,9 @@ type fakeLLM struct {
 	mode            string
 	answerCalls     int
 	captionCalls    int
+	transcribeCalls int
 	lastImages      int
+	lastAudios      int
 	lastAuth        string
 	lastShortAnswer bool
 	lastMaxTokens   int
@@ -88,18 +90,23 @@ func (f *fakeLLM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	mode := f.mode
 	images := 0
+	audios := 0
 	shortAnswer := false
 	for _, msg := range body.Messages {
 		images += bytes.Count(msg.Content, []byte(`"type":"image_url"`))
+		audios += bytes.Count(msg.Content, []byte(`"type":"input_audio"`))
 		if bytes.Contains(msg.Content, []byte("简答题")) {
 			shortAnswer = true
 		}
 	}
 	if strings.Contains(body.Model, "caption") {
 		f.captionCalls++
+	} else if strings.Contains(body.Model, "transcribe") {
+		f.transcribeCalls++
 	} else {
 		f.answerCalls++
 		f.lastImages = images
+		f.lastAudios = audios
 		f.lastAuth = r.Header.Get("Authorization")
 		f.lastShortAnswer = shortAnswer
 		f.lastMaxTokens = body.MaxTokens
@@ -128,6 +135,8 @@ func (f *fakeLLM) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	content := "<answer>A</answer>"
 	if strings.Contains(body.Model, "caption") {
 		content = "图片中的文字"
+	} else if strings.Contains(body.Model, "transcribe") {
+		content = "Man: Let us meet at the library at nine."
 	}
 	if shortAnswer {
 		content = "<answer>光合作用需要光能、水和叶绿体。\n温度也会影响。</answer>"
@@ -1078,5 +1087,93 @@ func TestBudgetAboveServerCapRejected(t *testing.T) {
 	}
 	if answers, _ := f.llm.counts(); answers != 0 {
 		t.Fatalf("预算被拒绝时不应调用上游：%d", answers)
+	}
+}
+
+func TestAudioNativeDirectAndTranscribeModesWithCacheInvalidation(t *testing.T) {
+	f := newFixture(t, fixtureOptions{vision: true, caption: true})
+	audioURL := "data:audio/mpeg;base64," + base64.StdEncoding.EncodeToString(append([]byte("ID3\x04\x00\x00\x00\x00\x00\x00"), make([]byte, 20)...))
+
+	// 1. 未配置音频能力且无转写模型时应返回 audio_unsupported。
+	unsupportedReq := v2Request("听力题一", "A. Library\nB. Park", "cache_first", "req-audio-unsup-001", "idem-audio-unsup-001", nil)
+	unsupportedReq.Question.Audios = []string{audioURL}
+	unsupported := answerV2(t, f, unsupportedReq, "idem-audio-unsup-001")
+	if unsupported.Code != http.StatusUnprocessableEntity || decodeErrorCode(t, unsupported) != "audio_unsupported" {
+		t.Fatalf("期望 audio_unsupported，实际 %d %s", unsupported.Code, unsupported.Body.String())
+	}
+
+	// 2. 配置音频转写模型：同一段音频下，子题 1 在 cache_first 触发 transcribe + answer（220 token），
+	// 子题 2 在 cache_first 复用音频转写缓存只触发 answer（110 token）；always_llm 则强制重新转写（220 token）。
+	transcribeKeyPath := filepath.Join(filepath.Dir(f.cfg.SourcePath), "audio-model.key")
+	if err := os.WriteFile(transcribeKeyPath, []byte("audio-test-key\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.Models = append(f.cfg.Models, config.Model{
+		ID: "audio-model", DisplayName: "转写模型", Protocol: engine.ProtocolOpenAIChat,
+		BaseURL: f.llm.server.URL + "/v1", Model: "fake-transcribe", APIKeyFile: transcribeKeyPath, Audio: true,
+	})
+	f.keys["audio-model"] = "audio-test-key"
+	if err := f.registry.ReplaceWithDefaultSlots(f.cfg.Models, f.keys, "standard", "caption-model", "audio-model"); err != nil {
+		t.Fatal(err)
+	}
+
+	subOne := v2Request("听力阅读材料 子题1", "A. Library\nB. Park", "cache_first", "req-audio-sub1-001", "idem-audio-sub1-001", nil)
+	subOne.Question.Audios = []string{audioURL}
+	respOne := decodeResponse(t, answerV2(t, f, subOne, "idem-audio-sub1-001"))
+	if respOne.Status != "answered" || len(respOne.Usage.Calls) != 2 || respOne.Usage.Calls[0].Slot != "transcribe" || *respOne.Usage.TotalTokens != 220 {
+		t.Fatalf("首次转写作答用量异常：%#v", respOne.Usage)
+	}
+
+	subTwo := v2Request("听力阅读材料 子题2", "A. Nine\nB. Ten", "cache_first", "req-audio-sub2-001", "idem-audio-sub2-001", nil)
+	subTwo.Question.Audios = []string{audioURL}
+	respTwo := decodeResponse(t, answerV2(t, f, subTwo, "idem-audio-sub2-001"))
+	if respTwo.Status != "answered" || len(respTwo.Usage.Calls) != 1 || respTwo.Usage.Calls[0].Slot != "answer" || *respTwo.Usage.TotalTokens != 110 {
+		t.Fatalf("cache_first 同音频子题2应命中转写缓存仅调 answer：%#v", respTwo.Usage)
+	}
+
+	subThreeAlways := v2Request("听力阅读材料 子题3", "A. Morning\nB. Evening", "always_llm", "req-audio-sub3-001", "idem-audio-sub3-001", nil)
+	subThreeAlways.Question.Audios = []string{audioURL}
+	respThree := decodeResponse(t, answerV2(t, f, subThreeAlways, "idem-audio-sub3-001"))
+	if respThree.Status != "answered" || len(respThree.Usage.Calls) != 2 || respThree.Usage.Calls[0].Slot != "transcribe" || *respThree.Usage.TotalTokens != 220 {
+		t.Fatalf("always_llm 应跳过转写缓存重新调用转写模型：%#v", respThree.Usage)
+	}
+
+	// 3. 失效答案缓存时应联动失效关联的音频转写缓存。
+	subOneHit := v2Request("听力阅读材料 子题1", "A. Library\nB. Park", "cache_first", "req-audio-hit-001", "idem-audio-hit-001", nil)
+	subOneHit.Question.Audios = []string{audioURL}
+	hitResp := decodeResponse(t, answerV2(t, f, subOneHit, "idem-audio-hit-001"))
+	if hitResp.Status != "cache_hit" || hitResp.Cache.EntryID == nil {
+		t.Fatalf("期望精确答案缓存命中：%#v", hitResp)
+	}
+	inv := postJSON(t, f.handler, "/internal/v1/cache/invalidations", map[string]any{
+		"entry_id": *hitResp.Cache.EntryID, "reason": "音频转写有误", "actor": "main-platform",
+	}, map[string]string{"Authorization": "Bearer " + testToken})
+	if inv.Code != http.StatusOK {
+		t.Fatalf("失效缓存失败：%d %s", inv.Code, inv.Body.String())
+	}
+	var activeTranscriptions int
+	if err := f.pool.QueryRow(context.Background(), `SELECT count(*) FROM tiku.audio_transcriptions WHERE invalidated_at IS NULL`).Scan(&activeTranscriptions); err != nil {
+		t.Fatal(err)
+	}
+	if activeTranscriptions != 0 {
+		t.Fatalf("失效答案缓存后关联转写缓存应同步失效，剩余 %d 条", activeTranscriptions)
+	}
+
+	// 4. 回答模型自身声明 Audio 能力时直接原生直答，不走转写槽位。
+	f.cfg.Models[0].Audio = true
+	if err := f.registry.ReplaceWithDefaultSlots(f.cfg.Models, f.keys, "standard", "caption-model", "audio-model"); err != nil {
+		t.Fatal(err)
+	}
+	nativeReq := v2Request("原生音频直答题", "A. Library\nB. Park", "cache_first", "req-audio-native-001", "idem-audio-native-001", nil)
+	nativeReq.Question.Audios = []string{audioURL}
+	nativeResp := decodeResponse(t, answerV2(t, f, nativeReq, "idem-audio-native-001"))
+	if nativeResp.Status != "answered" || len(nativeResp.Usage.Calls) != 1 || nativeResp.Usage.Calls[0].Slot != "answer" {
+		t.Fatalf("原生音频模型应直接单次 answer 调用：%#v", nativeResp.Usage)
+	}
+	f.llm.mu.Lock()
+	gotAudios := f.llm.lastAudios
+	f.llm.mu.Unlock()
+	if gotAudios != 1 {
+		t.Fatalf("原生音频模型应收到 1 段 input_audio，实际 %d", gotAudios)
 	}
 }

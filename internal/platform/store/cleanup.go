@@ -20,11 +20,12 @@ const (
 
 // CleanupResult 是各清理步骤实际处理的行数。
 type CleanupResult struct {
-	CacheEntries    int64
-	RequestPayloads int64
-	QueryAnswers    int64
-	ModelCalls      int64
-	PanelAudit      int64
+	CacheEntries        int64
+	AudioTranscriptions int64
+	RequestPayloads     int64
+	QueryAnswers        int64
+	ModelCalls          int64
+	PanelAudit          int64
 }
 
 // Cleanup 按有限批次清理过期缓存、幂等响应载荷、答案原文与调用明细。
@@ -51,6 +52,13 @@ func (s *Store) Cleanup(ctx context.Context, now time.Time, responseRetention ti
 			&result.CacheEntries,
 			`DELETE FROM tiku.cache_entries WHERE id IN (
 				SELECT id FROM tiku.cache_entries WHERE expires_at < $1
+				ORDER BY expires_at LIMIT $2)`,
+			[]any{now, cleanupBatch},
+		},
+		{
+			&result.AudioTranscriptions,
+			`DELETE FROM tiku.audio_transcriptions WHERE id IN (
+				SELECT id FROM tiku.audio_transcriptions WHERE expires_at < $1
 				ORDER BY expires_at LIMIT $2)`,
 			[]any{now, cleanupBatch},
 		},

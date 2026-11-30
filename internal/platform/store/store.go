@@ -246,6 +246,8 @@ type CacheEntry struct {
 	QuestionOptions      string
 	QuestionType         string
 	ImagesDigest         string
+	AudiosDigest         string
+	AudioDigests         []string
 	Answer               string
 	SourceRequestID      string
 	ExpiresAt            time.Time
@@ -256,15 +258,30 @@ type CacheEntry struct {
 	MaxAge               time.Duration
 }
 
+type AudioTranscription struct {
+	ID              string
+	CacheKey        string
+	Scope           string
+	ScopeKeyHash    string
+	AudioDigest     string
+	ModelID         string
+	PromptVersion   string
+	Transcript      string
+	SourceRequestID string
+	ExpiresAt       time.Time
+	CreatedAt       time.Time
+	MaxAge          time.Duration
+}
+
 // LookupCache 只返回未失效且未过期的精确缓存。
 func (s *Store) LookupCache(ctx context.Context, key string, now time.Time) (*CacheEntry, error) {
 	var e CacheEntry
 	err := s.pool.QueryRow(ctx, `SELECT id::text, cache_key, offering_id, prompt_version, normalization_version, scope, scope_key_hash,
-		question_title, question_options, question_type, images_digest, answer, source_request_id, expires_at,
+		question_title, question_options, question_type, images_digest, audios_digest, audio_digests, answer, source_request_id, expires_at,
 		invalidated_at, COALESCE(invalidation_reason, ''), COALESCE(invalidated_by, ''), created_at
 		FROM tiku.cache_entries WHERE cache_key = $1 AND invalidated_at IS NULL AND expires_at > $2`, key, now).
 		Scan(&e.ID, &e.CacheKey, &e.OfferingID, &e.PromptVersion, &e.NormalizationVersion, &e.Scope, &e.ScopeKeyHash,
-			&e.QuestionTitle, &e.QuestionOptions, &e.QuestionType, &e.ImagesDigest, &e.Answer, &e.SourceRequestID,
+			&e.QuestionTitle, &e.QuestionOptions, &e.QuestionType, &e.ImagesDigest, &e.AudiosDigest, &e.AudioDigests, &e.Answer, &e.SourceRequestID,
 			&e.ExpiresAt, &e.InvalidatedAt, &e.InvalidationReason, &e.InvalidatedBy, &e.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -291,14 +308,18 @@ func (s *Store) PutCache(ctx context.Context, e CacheEntry) (string, bool, error
 		WHERE cache_key = $1 AND invalidated_at IS NULL AND (expires_at <= now() OR created_at <= $2)`, e.CacheKey, cutoff); err != nil {
 		return "", false, err
 	}
+	audioDigests := e.AudioDigests
+	if audioDigests == nil {
+		audioDigests = []string{}
+	}
 	var id string
 	err = tx.QueryRow(ctx, `INSERT INTO tiku.cache_entries
 		(id, cache_key, offering_id, prompt_version, normalization_version, scope, scope_key_hash,
-		 question_title, question_options, question_type, images_digest, answer, source_request_id, expires_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		 question_title, question_options, question_type, images_digest, audios_digest, audio_digests, answer, source_request_id, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 		ON CONFLICT (cache_key) WHERE invalidated_at IS NULL DO NOTHING RETURNING id::text`,
 		e.ID, e.CacheKey, e.OfferingID, e.PromptVersion, e.NormalizationVersion, e.Scope, e.ScopeKeyHash,
-		e.QuestionTitle, e.QuestionOptions, e.QuestionType, e.ImagesDigest, e.Answer, e.SourceRequestID, e.ExpiresAt).Scan(&id)
+		e.QuestionTitle, e.QuestionOptions, e.QuestionType, e.ImagesDigest, e.AudiosDigest, audioDigests, e.Answer, e.SourceRequestID, e.ExpiresAt).Scan(&id)
 	inserted := err == nil
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 已有有效条目：返回其 id 但不把本次答案塞入缓存。
@@ -313,17 +334,79 @@ func (s *Store) PutCache(ctx context.Context, e CacheEntry) (string, bool, error
 	return id, inserted, nil
 }
 
-// InvalidateCache 标记缓存失效并保留最小证据。entryID 或 cacheKey 二选一。
+// LookupAudioTranscription 查询未失效且未过期的音频逐字转写缓存。
+func (s *Store) LookupAudioTranscription(ctx context.Context, key string, now time.Time) (*AudioTranscription, error) {
+	var item AudioTranscription
+	err := s.pool.QueryRow(ctx, `SELECT id::text, cache_key, scope, scope_key_hash, audio_digest, model_id, prompt_version,
+		transcript, source_request_id, expires_at, created_at
+		FROM tiku.audio_transcriptions
+		WHERE cache_key = $1 AND invalidated_at IS NULL AND expires_at > $2`, key, now).
+		Scan(&item.ID, &item.CacheKey, &item.Scope, &item.ScopeKeyHash, &item.AudioDigest, &item.ModelID, &item.PromptVersion,
+			&item.Transcript, &item.SourceRequestID, &item.ExpiresAt, &item.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
+// PutAudioTranscription 保存音频逐字转写结果；已有有效同键记录时保持原值。
+func (s *Store) PutAudioTranscription(ctx context.Context, item AudioTranscription) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollback(tx)
+	cutoff := time.Time{}
+	if item.MaxAge > 0 {
+		cutoff = time.Now().Add(-item.MaxAge)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE tiku.audio_transcriptions SET invalidated_at = now(), invalidation_reason = 'expired', invalidated_by = 'system'
+		WHERE cache_key = $1 AND invalidated_at IS NULL AND (expires_at <= now() OR created_at <= $2)`, item.CacheKey, cutoff); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO tiku.audio_transcriptions
+		(id, cache_key, scope, scope_key_hash, audio_digest, model_id, prompt_version, transcript, source_request_id, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (cache_key) WHERE invalidated_at IS NULL DO NOTHING`,
+		item.ID, item.CacheKey, item.Scope, item.ScopeKeyHash, item.AudioDigest, item.ModelID, item.PromptVersion,
+		item.Transcript, item.SourceRequestID, item.ExpiresAt); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// InvalidateCache 标记缓存失效并保留最小证据，同时联动失效关联的音频转写记录。entryID 或 cacheKey 二选一。
 func (s *Store) InvalidateCache(ctx context.Context, entryID, cacheKey, reason, actor string) (string, bool, error) {
-	var id string
-	err := s.pool.QueryRow(ctx, `UPDATE tiku.cache_entries
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	defer rollback(tx)
+	var id, scope, scopeKeyHash string
+	var audioDigests []string
+	err = tx.QueryRow(ctx, `UPDATE tiku.cache_entries
 		SET invalidated_at = now(), invalidation_reason = $3, invalidated_by = $4
 		WHERE invalidated_at IS NULL AND (($1 <> '' AND id::text = $1) OR ($2 <> '' AND cache_key = $2))
-		RETURNING id::text`, entryID, cacheKey, reason, actor).Scan(&id)
+		RETURNING id::text, scope, scope_key_hash, audio_digests`, entryID, cacheKey, reason, actor).
+		Scan(&id, &scope, &scopeKeyHash, &audioDigests)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
 	if err != nil {
+		return "", false, err
+	}
+	if len(audioDigests) > 0 {
+		if _, err := tx.Exec(ctx, `UPDATE tiku.audio_transcriptions
+			SET invalidated_at = now(), invalidation_reason = $4, invalidated_by = $5
+			WHERE invalidated_at IS NULL AND scope = $1 AND scope_key_hash = $2 AND audio_digest = ANY($3)`,
+			scope, scopeKeyHash, audioDigests, reason, actor); err != nil {
+			return "", false, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return "", false, err
 	}
 	return id, true, nil

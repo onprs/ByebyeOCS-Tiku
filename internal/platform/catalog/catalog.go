@@ -135,10 +135,10 @@ const (
 
 const (
 	PublicIDPrefix  = "qm_"
-	maxCapabilities = 2
+	maxCapabilities = 3
 )
 
-var capabilityOrder = []string{"text", "vision"}
+var capabilityOrder = []string{"text", "vision", "audio"}
 
 // Offering 是题库发布的公开模型条目。ID 由题库生成并保持稳定，
 // 主平台以它作为查询记录的关联键。
@@ -165,6 +165,7 @@ type Offering struct {
 // ModelProfile 是校验公开能力时需要的模型事实。
 type ModelProfile struct {
 	Vision bool
+	Audio  bool
 }
 
 // Normalize 清理输入并校验公开条目自身的一致性；模型存在性由调用方确认。
@@ -183,7 +184,7 @@ func (o *Offering) Normalize(profile ModelProfile, maxTTL int, sharedEnabled boo
 	}
 	seen := map[string]bool{}
 	for _, value := range o.Capabilities {
-		if value != "text" && value != "vision" {
+		if value != "text" && value != "vision" && value != "audio" {
 			return invalid("模型能力包含未知值")
 		}
 		seen[value] = true
@@ -196,6 +197,9 @@ func (o *Offering) Normalize(profile ModelProfile, maxTTL int, sharedEnabled boo
 	}
 	if seen["vision"] && !profile.Vision {
 		return invalid("该模型未声明图片能力")
+	}
+	if seen["audio"] && !profile.Audio {
+		return invalid("该模型未声明音频能力")
 	}
 	normalized := make([]string, 0, len(capabilityOrder))
 	for _, wanted := range capabilityOrder {

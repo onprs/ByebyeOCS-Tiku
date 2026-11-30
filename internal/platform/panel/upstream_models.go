@@ -17,20 +17,22 @@ type upstreamModelInput struct {
 	UpstreamModel   string `json:"upstream_model"`
 	APIKey          string `json:"api_key"`
 	Vision          bool   `json:"vision"`
+	Audio           bool   `json:"audio"`
 	ToolCall        bool   `json:"tool_call"`
 	Reasoning       bool   `json:"reasoning"`
 	Context         int    `json:"context"`
 	Disabled        bool   `json:"disabled"`
 	MaxOutputTokens int    `json:"max_output_tokens"`
 	Caption         bool   `json:"is_caption"`
+	Transcribe      bool   `json:"is_audio"`
 }
 
 func (i upstreamModelInput) editorInput() modelconfig.Input {
 	return modelconfig.Input{
 		ProviderID: i.ProviderID, DisplayName: i.DisplayName, Protocol: i.Protocol, Vendor: i.Vendor, BaseURL: i.BaseURL,
-		UpstreamModel: i.UpstreamModel, APIKey: i.APIKey, Vision: i.Vision, ToolCall: i.ToolCall,
+		UpstreamModel: i.UpstreamModel, APIKey: i.APIKey, Vision: i.Vision, Audio: i.Audio, ToolCall: i.ToolCall,
 		Reasoning: i.Reasoning, Context: i.Context, Disabled: i.Disabled, MaxOutputTokens: i.MaxOutputTokens,
-		Caption: i.Caption,
+		Caption: i.Caption, Transcribe: i.Transcribe,
 	}
 }
 

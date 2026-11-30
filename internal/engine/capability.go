@@ -3,6 +3,7 @@ package engine
 // Capability 是模型能力的最终判定结果。
 type Capability struct {
 	Vision    bool   `json:"vision"`
+	Audio     bool   `json:"audio"`
 	ToolCall  bool   `json:"tool_call"`
 	Reasoning bool   `json:"reasoning"`
 	Context   int    `json:"context"`
@@ -18,6 +19,12 @@ func MergeCapability(base Capability, model ModelConfig) Capability {
 		base.Vision = true
 	case CapabilityOff:
 		base.Vision = false
+	}
+	switch model.Audio {
+	case CapabilityOn:
+		base.Audio = true
+	case CapabilityOff:
+		base.Audio = false
 	}
 	switch model.ToolCall {
 	case CapabilityOn:

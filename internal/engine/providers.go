@@ -7,6 +7,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,6 +60,7 @@ type ModelConfig struct {
 	Service         string `json:"service" yaml:"service"`
 	Model           string `json:"model" yaml:"model"`
 	Vision          string `json:"vision" yaml:"vision"`
+	Audio           string `json:"audio,omitempty" yaml:"audio,omitempty"`
 	ToolCall        string `json:"tool_call" yaml:"tool_call"`
 	ReasoningEffort string `json:"reasoning_effort,omitempty" yaml:"reasoning_effort,omitempty"`
 }
@@ -196,8 +198,15 @@ func (t ollamaZeroTemperatureTransport) RoundTrip(request *http.Request) (*http.
 	return t.base.RoundTrip(copyRequest)
 }
 
+const openAIAudioFormatKey = "ocs_openai_audio_format"
+
 // ToEinoMessages 把内部消息结构转换为 eino 消息。
 func ToEinoMessages(messages []ChatMessage) ([]*schema.Message, error) {
+	return ToEinoMessagesForProtocol("", messages)
+}
+
+// ToEinoMessagesForProtocol 按目标协议把内部消息结构转换为 eino 消息。
+func ToEinoMessagesForProtocol(protocol string, messages []ChatMessage) ([]*schema.Message, error) {
 	result := make([]*schema.Message, 0, len(messages))
 	for _, message := range messages {
 		switch content := message.Content.(type) {
@@ -223,6 +232,39 @@ func ToEinoMessages(messages []ChatMessage) ([]*schema.Message, error) {
 							MessagePartCommon: schema.MessagePartCommon{Base64Data: &data, MIMEType: mime},
 						},
 					})
+				case "input_audio":
+					if part.InputAudio == nil || strings.TrimSpace(part.InputAudio.Data) == "" {
+						return nil, errors.New("音频数据无效")
+					}
+					if protocol == ProtocolAnthropicMessages || protocol == ProtocolOllamaChat {
+						return nil, errors.New("当前模型协议不支持原生音频输入")
+					}
+					data := part.InputAudio.Data
+					mime := strings.TrimSpace(part.InputAudio.MIMEType)
+					format := strings.TrimSpace(part.InputAudio.Format)
+					if mime == "" || format == "" {
+						raw, err := base64decode(data)
+						if err != nil {
+							return nil, errors.New("音频数据无效")
+						}
+						mime, format, err = SniffAudioFormat(raw)
+						if err != nil {
+							return nil, err
+						}
+					}
+					inputPart := schema.MessageInputPart{
+						Type: schema.ChatMessagePartTypeAudioURL,
+						Audio: &schema.MessageInputAudio{
+							MessagePartCommon: schema.MessagePartCommon{Base64Data: &data, MIMEType: mime},
+						},
+					}
+					if protocol == ProtocolOpenAIChat {
+						// eino-ext OpenAI 适配器将 audio/mpeg 误映射为 wav 且缺失 m4a/ogg/flac/aac；
+						// 先以占位 MIME 通过 SDK 构造，再由 RequestPayloadModifier 写入真实 format。
+						inputPart.Audio.MIMEType = "audio/wav"
+						inputPart.Extra = map[string]any{openAIAudioFormatKey: format}
+					}
+					parts = append(parts, inputPart)
 				}
 			}
 			result = append(result, &schema.Message{Role: schema.RoleType(message.Role), UserInputMultiContent: parts})
@@ -247,6 +289,8 @@ func SplitDataURL(raw string) (string, string, error) {
 }
 
 func splitDataURL(raw string) (string, string, error) { return SplitDataURL(raw) }
+
+func base64decode(raw string) ([]byte, error) { return base64.StdEncoding.DecodeString(raw) }
 
 // ErrResponseTooLarge 表示上游响应超过 platform 的有界读取上限。
 var ErrResponseTooLarge = errors.New("模型响应超过大小上限")

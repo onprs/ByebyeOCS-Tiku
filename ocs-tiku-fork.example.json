@@ -6,6 +6,7 @@
   "upstream_ca_file": "",
   "default_model_id": "",
   "caption_model_id": "",
+  "audio_model_id": "",
   "allow_loopback_upstreams": false,
   "prompt_version": "fork-p1",
   "normalization_version": "fork-n1",

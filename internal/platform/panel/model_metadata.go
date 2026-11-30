@@ -28,6 +28,9 @@ func enrichDiscoveredModels(items []modelclient.DiscoveredModel, vendor string) 
 		if entry.Vision {
 			capabilities = append(capabilities, "vision")
 		}
+		if entry.Audio {
+			capabilities = append(capabilities, "audio")
+		}
 		if entry.ToolCall {
 			capabilities = append(capabilities, "tool_call")
 		}

@@ -427,7 +427,7 @@ async function showRequest(id) {
     dialog.content.append(node('h3', '', '答案'), node('div', 'detail-text', value.answer || '暂无可用答案内容'));
     if (value.calls?.length) {
       dialog.content.append(node('h3', '', '模型调用'));
-      dialog.content.append(table(['用途', '输入', '输出', '用量'], value.calls.map(call => [call.slot === 'caption' ? '图片转述' : '回答', formatNumber(call.input_tokens), formatNumber(call.output_tokens), call.usage_complete ? '完整' : '不完整'])));
+      dialog.content.append(table(['用途', '输入', '输出', '用量'], value.calls.map(call => [call.slot === 'caption' ? '图片转述' : call.slot === 'transcribe' ? '音频转写' : '回答', formatNumber(call.input_tokens), formatNumber(call.output_tokens), call.usage_complete ? '完整' : '不完整'])));
     }
   } catch (error) { state.textContent = error.message; state.className = 'form-error'; }
 }
@@ -531,7 +531,7 @@ function modelTest(model, functional) {
   dialog.footer.append(submit);
 }
 const protocolLabels = { 'openai-chat': 'OpenAI 兼容', 'anthropic-messages': 'Anthropic', 'gemini-generate-content': 'Gemini', 'ollama-chat': 'Ollama' };
-const capabilityLabels = { text: '文本', vision: '图片', tool_call: '工具调用', reasoning: '推理' };
+const capabilityLabels = { text: '文本', vision: '图片', audio: '音频', tool_call: '工具调用', reasoning: '推理' };
 const microsToYuanInput = value => {
   if (value == null || value === '') return '';
   const padded = String(value).padStart(7, '0');
@@ -886,6 +886,7 @@ async function upstreamModelDialog(model, providerHint, discoveredHint) {
       displayName.value = item.display_name || item.id;
       if (item.metadata_matched) {
         vision.checked = item.capabilities?.includes('vision') ?? false;
+        audio.checked = item.capabilities?.includes('audio') ?? false;
         toolCall.checked = item.capabilities?.includes('tool_call') ?? false;
         reasoning.checked = item.capabilities?.includes('reasoning') ?? false;
         if (item.context > 0) context.value = String(item.context);
@@ -901,6 +902,9 @@ async function upstreamModelDialog(model, providerHint, discoveredHint) {
   const vision = input('checkbox', 'vision');
   vision.required = false;
   vision.checked = discoveredHint?.metadata_matched ? discoveredCapabilities.includes('vision') : (model?.vision ?? false);
+  const audio = input('checkbox', 'audio');
+  audio.required = false;
+  audio.checked = discoveredHint?.metadata_matched ? discoveredCapabilities.includes('audio') : (model?.audio ?? false);
   const toolCall = input('checkbox', 'tool_call');
   toolCall.required = false;
   toolCall.checked = discoveredHint?.metadata_matched ? discoveredCapabilities.includes('tool_call') : (model?.tool_call ?? false);
@@ -921,6 +925,9 @@ async function upstreamModelDialog(model, providerHint, discoveredHint) {
   const caption = input('checkbox', 'is_caption');
   caption.required = false;
   caption.checked = model?.is_caption ?? false;
+  const transcribe = input('checkbox', 'is_audio');
+  transcribe.required = false;
+  transcribe.checked = model?.is_audio ?? false;
   const makeCheck = (inputNode, labelText) => {
     const row = node('div', 'check-row');
     if (!inputNode.id) inputNode.id = 'field-' + crypto.randomUUID();
@@ -947,10 +954,10 @@ async function upstreamModelDialog(model, providerHint, discoveredHint) {
       field('模型标识', id), field('显示名称', displayName), field('提供商', provider), field('上游模型名', upstreamModelPicker)),
     connection,
     formSection('模型能力',
-      makeCheck(vision, '支持图片输入'), makeCheck(toolCall, '支持工具调用'),
+      makeCheck(vision, '支持图片输入'), makeCheck(audio, '支持音频输入'), makeCheck(toolCall, '支持工具调用'),
       makeCheck(reasoning, '支持推理内容'), field('上下文长度', context),
       field('单次最大输出 token', maxOutput), makeCheck(enabled, '配置允许启用'),
-      makeCheck(caption, '作为图片转述模型')),
+      makeCheck(caption, '作为图片转述模型'), makeCheck(transcribe, '作为音频转写模型')),
     error,
   );
   formActions(dialog, form, submit);
@@ -971,12 +978,14 @@ async function upstreamModelDialog(model, providerHint, discoveredHint) {
         display_name: displayName.value.trim(),
         upstream_model: upstreamModel.value.trim(),
         vision: vision.checked,
+        audio: audio.checked,
         tool_call: toolCall.checked,
         reasoning: reasoning.checked,
         context: Number(context.value) || 0,
         max_output_tokens: Number(maxOutput.value) || 0,
         disabled: !enabled.checked,
         is_caption: caption.checked,
+        is_audio: transcribe.checked,
       };
       if (!provider.value) {
         payload.protocol = protocolValue;
@@ -1163,6 +1172,9 @@ async function offeringDialog(offering, model, settings) {
   const vision = input('checkbox', 'capability_vision');
   vision.required = false;
   vision.checked = offering ? offering.capabilities.includes('vision') : !!model?.capabilities.includes('vision');
+  const audio = input('checkbox', 'capability_audio');
+  audio.required = false;
+  audio.checked = offering ? offering.capabilities.includes('audio') : !!model?.capabilities.includes('audio');
   const makeCheck = (inputNode, labelText) => {
     const row = node('div', 'check-row');
     if (!inputNode.id) inputNode.id = 'field-' + crypto.randomUUID();
@@ -1174,6 +1186,8 @@ async function offeringDialog(offering, model, settings) {
   function updateVision() {
     vision.disabled = !model || !model.capabilities.includes('vision');
     if (vision.disabled) vision.checked = false;
+    audio.disabled = !model || !model.capabilities.includes('audio');
+    if (audio.disabled) audio.checked = false;
   }
   updateVision();
   const error = node('p', 'form-error');
@@ -1183,7 +1197,7 @@ async function offeringDialog(offering, model, settings) {
   const submit = node('button', 'primary', offering ? '保存' : '发布');
   submit.type = 'submit';
   form.append(
-    formSection('公开信息', field('关联模型', modelSelect), field('公开名称', name), field('说明', description), makeCheck(vision, '支持图片题')),
+    formSection('公开信息', field('关联模型', modelSelect), field('公开名称', name), field('说明', description), makeCheck(vision, '支持图片题'), makeCheck(audio, '支持音频题')),
     formSection('Token 价格', field('输入价格（元 / 百万 token）', inputPrice),
       field('输出价格（元 / 百万 token）', outputPrice),
       field('缓存读取价格（元 / 百万 token）', cacheReadPrice),
@@ -1240,6 +1254,7 @@ async function offeringDialog(offering, model, settings) {
       if (!model) throw new Error('请选择关联模型');
       const capabilities = ['text'];
       if (vision.checked) capabilities.push('vision');
+      if (audio.checked) capabilities.push('audio');
       const payload = {
         display_name: name.value.trim(),
         description: description.value.trim(),
@@ -1398,6 +1413,7 @@ async function renderSettings(page) {
 
   const form = node('form', 'settings-form');
   const caption = select('图片转述模型', [['', '未指定'], ...settings.models.map(model => [model.id, model.display_name + ' · ' + model.id])], service.caption_model_id, () => { });
+  const audioModel = select('音频转写模型', [['', '未指定'], ...settings.models.map(model => [model.id, model.display_name + ' · ' + model.id])], service.audio_model_id || '', () => { });
   const concurrency = input('number', 'concurrency');
   concurrency.value = String(service.concurrency);
   concurrency.min = '1';
@@ -1465,7 +1481,7 @@ async function renderSettings(page) {
   const submit = node('button', 'primary', '保存设置');
   submit.type = 'submit';
   form.append(
-    formSection('查询与模型', field('图片转述模型', caption), field('同时处理查询', concurrency), field('查询超时（秒）', timeout), field('最大输出 token', maxOutput)),
+    formSection('查询与模型', field('图片转述模型', caption), field('音频转写模型', audioModel), field('同时处理查询', concurrency), field('查询超时（秒）', timeout), field('最大输出 token', maxOutput)),
     formSection('公开缓存', field('默认缓存期限（天）', cacheTTL), field('最长缓存期限（天）', cacheMax), checkField(shared, '启用共享缓存')),
     formSection('价格参考缓存', field('模型目录缓存（小时）', catalogTTL), field('汇率缓存（小时）', exchangeTTL), cacheStatus, refreshCache),
     node('p', 'field-hint', '查询与公开缓存参数保存后需重启题库服务生效；价格缓存期限立即生效。'),
@@ -1479,6 +1495,7 @@ async function renderSettings(page) {
     try {
       const payload = {
         caption_model_id: caption.value,
+        audio_model_id: audioModel.value,
         concurrency: Number(concurrency.value),
         timeout_seconds: Number(timeout.value),
         max_output_tokens: Number(maxOutput.value),

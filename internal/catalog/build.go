@@ -70,14 +70,17 @@ func Build(raw []byte, generated string) (*Snapshot, error) {
 
 func convertModel(model sourceModel) SnapshotEntry {
 	vision := false
+	audio := false
 	for _, modality := range model.Modalities.Input {
 		if strings.EqualFold(modality, "image") {
 			vision = true
-			break
+		}
+		if strings.EqualFold(modality, "audio") {
+			audio = true
 		}
 	}
 	return SnapshotEntry{
-		Name: model.Name, Vision: vision, ToolCall: model.ToolCall,
+		Name: model.Name, Vision: vision, Audio: audio, ToolCall: model.ToolCall,
 		Reasoning: model.Reasoning, Context: model.Limit.Context,
 		Canonical: model.CanonicalModelID,
 	}

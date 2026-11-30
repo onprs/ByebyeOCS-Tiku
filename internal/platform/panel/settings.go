@@ -21,7 +21,8 @@ func newServiceSettings(cfg *config.Config) modelconfig.ServiceSettings {
 		exchangeTTL = config.DefaultPricingExchangeTTLHours
 	}
 	return modelconfig.ServiceSettings{
-		CaptionModelID: cfg.CaptionModelID, Concurrency: cfg.Limits.Concurrency, TimeoutSeconds: cfg.Limits.TimeoutSeconds,
+		CaptionModelID: cfg.CaptionModelID, AudioModelID: cfg.AudioModelID,
+		Concurrency: cfg.Limits.Concurrency, TimeoutSeconds: cfg.Limits.TimeoutSeconds,
 		MaxOutputTokens: cfg.Limits.MaxOutputTokens, CacheTTLDays: cfg.Cache.TTLDays, CacheMaxTTLDays: cfg.Cache.MaxTTLDays,
 		SharedCache: cfg.Cache.SharedEnabled, PricingCatalogTTLHours: catalogTTL,
 		PricingExchangeTTLHours: exchangeTTL,
@@ -35,7 +36,8 @@ func (s *Server) settingsSnapshot() modelconfig.ServiceSettings {
 }
 
 func restartRequired(saved, runtime modelconfig.ServiceSettings) bool {
-	return saved.CaptionModelID != runtime.CaptionModelID || saved.Concurrency != runtime.Concurrency ||
+	return saved.CaptionModelID != runtime.CaptionModelID || saved.AudioModelID != runtime.AudioModelID ||
+		saved.Concurrency != runtime.Concurrency ||
 		saved.TimeoutSeconds != runtime.TimeoutSeconds || saved.MaxOutputTokens != runtime.MaxOutputTokens ||
 		saved.CacheTTLDays != runtime.CacheTTLDays || saved.CacheMaxTTLDays != runtime.CacheMaxTTLDays ||
 		saved.SharedCache != runtime.SharedCache
@@ -58,7 +60,7 @@ func (s *Server) settingsPayload(r *http.Request) (map[string]any, error) {
 	models := s.registry.Models()
 	options := make([]map[string]any, 0, len(models))
 	for _, model := range models {
-		options = append(options, map[string]any{"id": model.ID, "display_name": model.DisplayName, "vision": model.Vision})
+		options = append(options, map[string]any{"id": model.ID, "display_name": model.DisplayName, "vision": model.Vision, "audio": model.Audio})
 	}
 	saved := s.settingsSnapshot()
 	payload := map[string]any{
@@ -66,7 +68,7 @@ func (s *Server) settingsPayload(r *http.Request) (map[string]any, error) {
 		"shared_cache_enabled": s.cfg.Cache.SharedEnabled, "max_output_tokens": s.cfg.Limits.MaxOutputTokens,
 		"concurrency": s.cfg.Limits.Concurrency, "timeout_seconds": s.cfg.Limits.TimeoutSeconds,
 		"model_count": len(models), "offering_count": len(offerings), "published_offering_count": enabled,
-		"default_offering_id": defaultOffering, "caption_model_id": s.registry.CaptionID(),
+		"default_offering_id": defaultOffering, "caption_model_id": s.registry.CaptionID(), "audio_model_id": s.registry.AudioID(),
 		"service": saved, "restart_required": restartRequired(saved, newServiceSettings(s.cfg)),
 		"models": options, "pricing_cache": s.pricingReference.Status(),
 	}
@@ -143,6 +145,18 @@ func (s *Server) validateServiceSettings(input modelconfig.ServiceSettings) erro
 		}
 		if !found {
 			return errors.New("图片转述模型未在配置中定义")
+		}
+	}
+	if input.AudioModelID != "" {
+		found := false
+		for _, model := range s.registry.Models() {
+			if model.ID == input.AudioModelID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return errors.New("音频转写模型未在配置中定义")
 		}
 	}
 	return nil

@@ -162,3 +162,50 @@ func TestChatErrorDoesNotLeakUpstreamBody(t *testing.T) {
 		t.Fatalf("ModelError 泄露了原始错误: %q", safe.Error())
 	}
 }
+
+func TestOpenAIChatAudioPayloadPreservesExactFormat(t *testing.T) {
+	mp3Data := append([]byte("ID3\x04\x00\x00\x00\x00\x00\x00"), make([]byte, 16)...)
+	m4aData := []byte("\x00\x00\x00\x18ftypM4A \x00\x00\x02\x00M4A mp42")
+	var capturedFormats []string
+	client, baseURL := tlsFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Content []struct {
+					Type       string `json:"type"`
+					InputAudio *struct {
+						Data   string `json:"data"`
+						Format string `json:"format"`
+					} `json:"input_audio"`
+				} `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("请求体解码失败: %v", err)
+		}
+		for _, msg := range body.Messages {
+			for _, part := range msg.Content {
+				if part.Type == "input_audio" && part.InputAudio != nil {
+					capturedFormats = append(capturedFormats, part.InputAudio.Format)
+				}
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"<answer>B</answer>"}}],"usage":{"prompt_tokens":80,"completion_tokens":4,"total_tokens":84}}`))
+	})
+	result, err := client.Chat(context.Background(), ServiceConfig{
+		Protocol: ProtocolOpenAIChat, BaseURL: baseURL, APIKey: "test-key",
+	}, ModelConfig{Model: "audio-model", Audio: CapabilityOn}, []ChatMessage{{
+		Role: "user",
+		Content: []ContentPart{
+			TextPart("请听音频作答"),
+			AudioPart(mp3Data, "", ""),
+			AudioPart(m4aData, "", ""),
+		},
+	}}, 0, 32)
+	if err != nil {
+		t.Fatalf("带音频调用失败: %v", err)
+	}
+	if result.Content != "<answer>B</answer>" || len(capturedFormats) != 2 || capturedFormats[0] != "mp3" || capturedFormats[1] != "m4a" {
+		t.Fatalf("音频 format 修正异常: content=%q formats=%v", result.Content, capturedFormats)
+	}
+}

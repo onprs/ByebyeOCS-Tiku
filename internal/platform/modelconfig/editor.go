@@ -36,12 +36,14 @@ type Input struct {
 	UpstreamModel   string
 	APIKey          string
 	Vision          bool
+	Audio           bool
 	ToolCall        bool
 	Reasoning       bool
 	Context         int
 	Disabled        bool
 	MaxOutputTokens int
 	Caption         bool
+	Transcribe      bool
 }
 
 type ProviderInput struct {
@@ -133,7 +135,7 @@ func (e *Editor) Upsert(create bool, id string, input Input) ([]config.Model, er
 	}
 	item := config.Model{ID: id, ProviderID: strings.TrimSpace(input.ProviderID), DisplayName: strings.TrimSpace(input.DisplayName),
 		Protocol: strings.TrimSpace(input.Protocol), Vendor: strings.TrimSpace(input.Vendor), BaseURL: strings.TrimSpace(input.BaseURL),
-		Model: strings.TrimSpace(input.UpstreamModel), Vision: input.Vision, ToolCall: input.ToolCall,
+		Model: strings.TrimSpace(input.UpstreamModel), Vision: input.Vision, Audio: input.Audio, ToolCall: input.ToolCall,
 		Reasoning: input.Reasoning, Context: input.Context, Disabled: input.Disabled, MaxOutputTokens: input.MaxOutputTokens}
 	oldKey := ""
 	if !create && items[index].ProviderID == "" {
@@ -176,7 +178,7 @@ func (e *Editor) Upsert(create bool, id string, input Input) ([]config.Model, er
 	} else {
 		items[index] = item
 	}
-	var captionID *string
+	var captionID, audioID *string
 	switch {
 	case input.Caption:
 		captionID = &id
@@ -184,7 +186,14 @@ func (e *Editor) Upsert(create bool, id string, input Input) ([]config.Model, er
 		empty := ""
 		captionID = &empty
 	}
-	if err := e.save(items, e.providers, nil, captionID); err != nil {
+	switch {
+	case input.Transcribe:
+		audioID = &id
+	case e.registry.AudioID() == id:
+		empty := ""
+		audioID = &empty
+	}
+	if err := e.save(items, e.providers, nil, captionID, audioID); err != nil {
 		return nil, err
 	}
 	committed = true
@@ -208,7 +217,7 @@ func (e *Editor) Delete(id string) ([]config.Model, error) {
 	}
 	removed := items[index]
 	items = append(items[:index], items[index+1:]...)
-	var defaultID, captionID *string
+	var defaultID, captionID, audioID *string
 	if e.registry.DefaultID() == id {
 		empty := ""
 		defaultID = &empty
@@ -217,7 +226,11 @@ func (e *Editor) Delete(id string) ([]config.Model, error) {
 		empty := ""
 		captionID = &empty
 	}
-	if err := e.save(items, e.providers, defaultID, captionID); err != nil {
+	if e.registry.AudioID() == id {
+		empty := ""
+		audioID = &empty
+	}
+	if err := e.save(items, e.providers, defaultID, captionID, audioID); err != nil {
 		return nil, err
 	}
 	if removed.ProviderID == "" {
@@ -274,7 +287,7 @@ func (e *Editor) UpsertProvider(create bool, id string, input ProviderInput) err
 	} else {
 		items[index] = provider
 	}
-	if err := e.save(e.registry.Models(), items, nil, nil); err != nil {
+	if err := e.save(e.registry.Models(), items, nil, nil, nil); err != nil {
 		return err
 	}
 	committed = true
@@ -297,7 +310,7 @@ func (e *Editor) DeleteProvider(id string) error {
 	items := append([]config.Provider(nil), e.providers...)
 	removed := items[index]
 	items = append(items[:index], items[index+1:]...)
-	if err := e.save(e.registry.Models(), items, nil, nil); err != nil {
+	if err := e.save(e.registry.Models(), items, nil, nil, nil); err != nil {
 		return err
 	}
 	e.removeUnusedKey(removed.APIKeyFile)
@@ -373,6 +386,7 @@ func (e *Editor) removeUnusedKey(path string) {
 // ServiceSettings 是可在线维护的服务参数；除价格缓存外，保存后需重启服务生效。
 type ServiceSettings struct {
 	CaptionModelID          string `json:"caption_model_id"`
+	AudioModelID            string `json:"audio_model_id"`
 	Concurrency             int    `json:"concurrency"`
 	TimeoutSeconds          int    `json:"timeout_seconds"`
 	MaxOutputTokens         int    `json:"max_output_tokens"`
@@ -383,7 +397,7 @@ type ServiceSettings struct {
 	PricingExchangeTTLHours int    `json:"pricing_exchange_ttl_hours"`
 }
 
-func (e *Editor) save(items []config.Model, providers []config.Provider, defaultID, captionID *string) error {
+func (e *Editor) save(items []config.Model, providers []config.Provider, defaultID, captionID, audioID *string) error {
 	raw, err := os.ReadFile(e.path)
 	if err != nil {
 		return errors.New("无法读取题库配置文件")
@@ -413,6 +427,9 @@ func (e *Editor) save(items []config.Model, providers []config.Provider, default
 	}
 	if captionID != nil {
 		document["caption_model_id"], _ = json.Marshal(*captionID)
+	}
+	if audioID != nil {
+		document["audio_model_id"], _ = json.Marshal(*audioID)
 	}
 	return e.writeDocument(document)
 }
@@ -456,7 +473,8 @@ func (e *Editor) UpdateServiceSettings(input ServiceSettings) error {
 	pricing := current.PricingCache
 	pricing.CatalogTTLHours, pricing.ExchangeTTLHours = input.PricingCatalogTTLHours, input.PricingExchangeTTLHours
 	for key, value := range map[string]any{
-		"limits": limits, "cache": cache, "pricing_cache": pricing, "caption_model_id": input.CaptionModelID,
+		"limits": limits, "cache": cache, "pricing_cache": pricing,
+		"caption_model_id": input.CaptionModelID, "audio_model_id": input.AudioModelID,
 	} {
 		encoded, err := json.Marshal(value)
 		if err != nil {
@@ -512,7 +530,7 @@ func (e *Editor) writeDocument(document map[string]json.RawMessage) error {
 	if err := os.Rename(name, e.path); err != nil {
 		return errors.New("无法替换题库配置文件")
 	}
-	if err := e.registry.ReplaceWithDefaults(validated.Models, keys, validated.DefaultModelID, validated.CaptionModelID); err != nil {
+	if err := e.registry.ReplaceWithDefaultSlots(validated.Models, keys, validated.DefaultModelID, validated.CaptionModelID, validated.AudioModelID); err != nil {
 		return errors.New("无法刷新运行时模型")
 	}
 	e.providers = append([]config.Provider(nil), validated.Providers...)

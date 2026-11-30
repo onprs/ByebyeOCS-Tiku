@@ -103,8 +103,8 @@ func checkConfig(cfg *config.Config) error {
 		return err
 	}
 	host, _, _ := net.SplitHostPort(cfg.Listen)
-	fmt.Printf("配置有效：监听 %s，模型 %d 个，默认模型 %s，图片转述模型 %s\n",
-		cfg.Listen, len(cfg.Models), modelLabel(cfg.DefaultModelID), modelLabel(cfg.CaptionModelID))
+	fmt.Printf("配置有效：监听 %s，模型 %d 个，默认模型 %s，图片转述模型 %s，音频转写模型 %s\n",
+		cfg.Listen, len(cfg.Models), modelLabel(cfg.DefaultModelID), modelLabel(cfg.CaptionModelID), modelLabel(cfg.AudioModelID))
 	fmt.Printf("缓存 TTL %d 天，共享缓存 %s，并发 %d，超时 %d 秒\n",
 		cfg.Cache.TTLDays, enabledLabel(cfg.Cache.SharedEnabled), cfg.Limits.Concurrency, cfg.Limits.TimeoutSeconds)
 	if host != "" && host != "127.0.0.1" && host != "::1" && host != "localhost" {
@@ -214,11 +214,11 @@ func serve(cfg *config.Config) error {
 			defer cancel()
 			result, err := st.Cleanup(cleanupCtx, time.Now(), cfg.IdempotencyRetention())
 			if err != nil {
-				logger.Warn("fork 数据清理未完成", "cache_entries", result.CacheEntries,
+				logger.Warn("fork 数据清理未完成", "cache_entries", result.CacheEntries, "audio_transcriptions", result.AudioTranscriptions,
 					"request_payloads", result.RequestPayloads, "query_answers", result.QueryAnswers, "model_calls", result.ModelCalls, "panel_audit", result.PanelAudit)
 				return
 			}
-			logger.Info("fork 数据清理完成", "cache_entries", result.CacheEntries,
+			logger.Info("fork 数据清理完成", "cache_entries", result.CacheEntries, "audio_transcriptions", result.AudioTranscriptions,
 				"request_payloads", result.RequestPayloads, "query_answers", result.QueryAnswers, "model_calls", result.ModelCalls, "panel_audit", result.PanelAudit)
 		}
 		cleanup()

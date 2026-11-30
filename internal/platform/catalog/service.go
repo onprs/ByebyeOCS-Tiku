@@ -150,7 +150,7 @@ func (s *Service) Retire(ctx context.Context, actor, publicID string, version in
 func (s *Service) ModelProfile(providerRef string) (ModelProfile, error) {
 	for _, item := range s.models.Models() {
 		if item.ID == providerRef {
-			return ModelProfile{Vision: item.Vision}, nil
+			return ModelProfile{Vision: item.Vision, Audio: item.Audio}, nil
 		}
 	}
 	return ModelProfile{}, invalid("模型引用不存在或未在题库配置中声明")
