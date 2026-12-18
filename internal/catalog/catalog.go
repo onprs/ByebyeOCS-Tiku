@@ -1,8 +1,7 @@
-// Package catalog 维护模型能力元数据索引。
+// Package catalog 维护随库内置的模型能力元数据索引。
 //
-// 数据来源为 models.dev（MIT 许可）的 catalog.json，构建时转换为精简快照内置于二进制；
-// 运行时优先加载数据目录中的缓存快照，并可在线更新。匹配结果仅作为默认值，
-// 用户在设置中标注的能力优先。
+// 数据来源于 models.dev（MIT 许可）的 catalog.json，在仓库维护阶段经 tools/snapshot
+// 转换为精简快照并通过 go:embed 内置，运行时无需访问外部网络。
 package catalog
 
 import (

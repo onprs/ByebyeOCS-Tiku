@@ -1,7 +1,4 @@
-// Package engine 是上游 OCS-Tiku 与 ByebyeOCS platform v2 共用的模型核心。
-//
-// 协议选择、消息编码、图片预处理、答案解析、能力画像和用量回调都在这里；
-// 上游本地服务与正式 platform 只提供各自的存储和 HTTP 边界。
+// Package engine 提供多协议大模型调用、多媒体编码解码、答案提取与错误分类核心。
 package engine
 
 import (
@@ -32,13 +29,6 @@ const (
 	ProtocolAnthropicMessages = "anthropic-messages"
 	ProtocolGeminiGenerate    = "gemini-generate-content"
 	ProtocolOllamaChat        = "ollama-chat"
-)
-
-// 能力标注取值：auto 表示使用模型库推断结果，on/off 表示强制覆盖。
-const (
-	CapabilityAuto = "auto"
-	CapabilityOn   = "on"
-	CapabilityOff  = "off"
 )
 
 // Protocols 是全部可用协议。
@@ -292,7 +282,7 @@ func splitDataURL(raw string) (string, string, error) { return SplitDataURL(raw)
 
 func base64decode(raw string) ([]byte, error) { return base64.StdEncoding.DecodeString(raw) }
 
-// ErrResponseTooLarge 表示上游响应超过 platform 的有界读取上限。
+// ErrResponseTooLarge 表示上游响应超过客户端的有界读取上限。
 var ErrResponseTooLarge = errors.New("模型响应超过大小上限")
 
 // ModelError 把各家 SDK 的错误整理为统一分类和安全文案。

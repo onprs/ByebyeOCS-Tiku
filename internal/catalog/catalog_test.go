@@ -157,3 +157,61 @@ func TestBuiltinSnapshot(t *testing.T) {
 		t.Errorf("内置快照能力字段异常：vision=%d tool=%d", vision, tool)
 	}
 }
+
+const buildSource = `{
+  "providers": {
+    "openai": {"name": "OpenAI", "models": {
+      "gpt-4o": {"name": "GPT-4o", "tool_call": true, "reasoning": true, "modalities": {"input": ["text", "image"]}, "limit": {"context": 128000}},
+      "gpt-4.1": {"name": "GPT-4.1", "tool_call": true, "modalities": {"input": ["text"]}}
+    }},
+    "relay": {"name": "中转", "models": {
+      "gpt-4o": {"name": "GPT-4o 转发", "modalities": {"input": ["text", "image"]}, "canonical_model_id": "openai/gpt-4o"}
+    }}
+  },
+  "models": {
+    "openai/gpt-4o": {"name": "GPT-4o", "tool_call": true, "reasoning": true, "modalities": {"input": ["text", "image"]}, "limit": {"context": 128000}},
+    "tencent/hy3": {"name": "混元 3", "modalities": {"input": ["text"]}}
+  }
+}`
+
+func TestBuild(t *testing.T) {
+	snapshot, err := Build([]byte(buildSource), "2026-01-01T00:00:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Generated != "2026-01-01T00:00:00Z" {
+		t.Errorf("Generated = %q", snapshot.Generated)
+	}
+	entry, ok := snapshot.Models["openai/gpt-4o"]
+	if !ok {
+		t.Fatal("缺少 openai/gpt-4o")
+	}
+	if !entry.Vision || !entry.ToolCall || !entry.Reasoning || entry.Context != 128000 {
+		t.Errorf("openai/gpt-4o 能力异常: %+v", entry)
+	}
+	if relay := snapshot.Models["relay/gpt-4o"]; relay.Canonical != "openai/gpt-4o" {
+		t.Errorf("relay/gpt-4o 规范标识 = %q", relay.Canonical)
+	}
+	spec, ok := snapshot.Models["tencent/hy3"]
+	if !ok {
+		t.Error("规范条目 tencent/hy3 未合并")
+	}
+	if !spec.Spec {
+		t.Error("规范条目应带 Spec 标记")
+	}
+	if provider := snapshot.Models["openai/gpt-4o"]; provider.Spec {
+		t.Error("厂商条目不应带 Spec 标记")
+	}
+	if snapshot.Vendors["tencent"] != "tencent" {
+		t.Errorf("规范条目厂商未登记: %q", snapshot.Vendors["tencent"])
+	}
+	if plain := snapshot.Models["openai/gpt-4.1"]; plain.Vision {
+		t.Error("纯文本模型被判定为视觉模型")
+	}
+	if _, err = Build([]byte(`{}`), ""); err == nil {
+		t.Error("空数据应返回错误")
+	}
+	if _, err = Build([]byte(`{`), ""); err == nil {
+		t.Error("非法数据应返回错误")
+	}
+}

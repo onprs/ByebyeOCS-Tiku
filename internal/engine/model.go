@@ -1,17 +1,10 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"image"
-	"image/png"
-	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	einoopenai "github.com/cloudwego/eino-ext/components/model/openai"
@@ -25,7 +18,7 @@ type Client struct {
 	HTTP *http.Client
 }
 
-// NewClient 创建与上游一致的超时客户端。
+// NewClient 创建默认超时的模型调用客户端。
 func NewClient() *Client {
 	return &Client{HTTP: &http.Client{Timeout: 90 * time.Second}}
 }
@@ -117,7 +110,7 @@ type Result struct {
 func (c *Client) Chat(ctx context.Context, service ServiceConfig, model ModelConfig, messages []ChatMessage, temperature float64, tokens int) (Result, error) {
 	start := time.Now()
 	if service.APIKey == "" && service.Protocol != ProtocolOllamaChat {
-		return Result{}, &Error{Code: "model_auth_failed", Message: "请先在设置中填写模型密钥"}
+		return Result{}, &Error{Code: "model_auth_failed", Message: "缺少上游模型密钥"}
 	}
 	if err := ValidateEndpoint(service.BaseURL); err != nil {
 		return Result{}, &Error{Code: "model_unavailable", Message: err.Error(), Err: err}
@@ -303,15 +296,6 @@ func readUsageValue(details map[string]json.RawMessage, keys ...string) (int64, 
 	return 0, false
 }
 
-// ChatText 保留上游只返回正文与推理内容的调用方式。
-func (c *Client) ChatText(ctx context.Context, service ServiceConfig, model ModelConfig, messages []ChatMessage, temperature float64, tokens int) (string, string, error) {
-	result, err := c.Chat(ctx, service, model, messages, temperature, tokens)
-	if err != nil {
-		return "", "", err
-	}
-	return result.Content, result.Reasoning, nil
-}
-
 func usageFromMessage(message *schema.Message, protocol string) TokenUsage {
 	if message == nil {
 		return TokenUsage{}
@@ -348,69 +332,4 @@ func usageFromMessage(message *schema.Message, protocol string) TokenUsage {
 		CacheReadPresent: cacheReadPresent, CacheWritePresent: cacheWritePresent,
 	}
 	return result
-}
-
-// Describe 使用图片转述模型把图片转换为文字描述。
-func (c *Client) Describe(ctx context.Context, service ServiceConfig, model ModelConfig, prompt string, data []byte) (Result, error) {
-	return c.Chat(ctx, service, model,
-		[]ChatMessage{{Role: "user", Content: []ContentPart{ImagePart(data), TextPart(prompt)}}}, 0.1, 512)
-}
-
-// Test 对服务条目执行一次最小调用，用于连通性检查。withImage 为真时以图片请求验证图片能力。
-func (c *Client) Test(ctx context.Context, service ServiceConfig, model ModelConfig, withImage bool) error {
-	messages := []ChatMessage{{Role: "system", Content: "回复OK"}, {Role: "user", Content: "OK"}}
-	if withImage {
-		img := image.NewRGBA(image.Rect(0, 0, 100, 30))
-		for i := range img.Pix {
-			img.Pix[i] = 255
-		}
-		var buffer bytes.Buffer
-		if err := png.Encode(&buffer, img); err != nil {
-			return err
-		}
-		messages = []ChatMessage{{Role: "user", Content: []ContentPart{ImagePart(buffer.Bytes()), TextPart("What text do you see? Reply 'OK' only.")}}}
-	}
-	content, _, err := c.ChatText(ctx, service, model, messages, 0.1, 512)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(content) == "" {
-		return &Error{Code: "empty_answer", Message: "模型未返回结果"}
-	}
-	return nil
-}
-
-// Reachability 只检查 OpenAI 兼容端点的网络与认证可达性，不产生回答 token。
-// 其他协议没有统一的无 token 探测端点，调用方应改用显式的功能性测试。
-func (c *Client) Reachability(ctx context.Context, service ServiceConfig) error {
-	if service.Protocol != ProtocolOpenAIChat {
-		return &Error{Code: "unsupported_protocol", Message: "该协议不支持无 token 可达性检查"}
-	}
-	if err := ValidateEndpoint(service.BaseURL); err != nil {
-		return &Error{Code: "model_unavailable", Message: err.Error(), Err: err}
-	}
-	requestURL := strings.TrimRight(service.BaseURL, "/") + "/models"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return &Error{Code: "model_unavailable", Message: "无法构造可达性请求", Err: err}
-	}
-	if service.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+service.APIKey)
-	}
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return &Error{Code: "upstream_timeout", Message: "可达性检查超时", Err: err}
-		}
-		return &Error{Code: "model_unavailable", Message: "模型服务不可达", Err: err}
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return &Error{Code: "model_auth_failed", Message: "模型服务认证失败"}
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &Error{Code: "model_unavailable", Message: fmt.Sprintf("模型服务未通过可达性检查 (%d)", resp.StatusCode)}
-	}
-	return nil
 }

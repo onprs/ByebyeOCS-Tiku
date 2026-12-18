@@ -194,7 +194,7 @@ func TestOpenAIChatAudioPayloadPreservesExactFormat(t *testing.T) {
 	})
 	result, err := client.Chat(context.Background(), ServiceConfig{
 		Protocol: ProtocolOpenAIChat, BaseURL: baseURL, APIKey: "test-key",
-	}, ModelConfig{Model: "audio-model", Audio: CapabilityOn}, []ChatMessage{{
+	}, ModelConfig{Model: "audio-model"}, []ChatMessage{{
 		Role: "user",
 		Content: []ContentPart{
 			TextPart("请听音频作答"),

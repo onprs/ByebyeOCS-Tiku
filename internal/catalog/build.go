@@ -6,6 +6,9 @@ import (
 	"strings"
 )
 
+// SourceURL 是 models.dev 模型元数据目录的在线数据源，仅供仓库维护工具更新快照使用。
+const SourceURL = "https://models.dev/catalog.json"
+
 // sourceCatalog 对应 models.dev catalog.json 的顶层结构。
 type sourceCatalog struct {
 	Providers map[string]sourceProvider `json:"providers"`

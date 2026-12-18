@@ -1,0 +1,12 @@
+ByebyeOCS-Tiku 第三方数据声明
+
+本项目的 MIT 许可证不替代以下第三方数据的许可证。
+
+models.dev
+Copyright (c) 2025 models.dev
+来源：https://github.com/anomalyco/models.dev
+数据端点：https://models.dev/catalog.json
+许可证：MIT License，完整文本见 licenses/models.dev-MIT.txt。
+修改声明：本项目通过 tools/snapshot 将上游 catalog.json 精简转换为
+internal/catalog/data/snapshot.json.gz 随库内置，仅保留厂商名称、
+模型名称、上下文长度、能力标记（视觉、音频、推理、工具调用）及规范标识映射。
