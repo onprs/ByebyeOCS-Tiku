@@ -62,6 +62,7 @@ def main() -> None:
         print("CacheKeys:", json.dumps(keys, ensure_ascii=False))
     finally:
         proc.stdin.close()
+        proc.stdout.close()
         proc.wait(timeout=5)
 
 

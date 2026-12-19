@@ -460,6 +460,7 @@ type CatalogInfo struct {
 type MetaInfo struct {
 	APIVersion           string       `json:"api_version"`
 	ABIVersion           uint32       `json:"abi_version"`
+	CoreVersion          string       `json:"core_version,omitempty"`
 	Protocols            []string     `json:"protocols"`
 	PromptVersion        string       `json:"prompt_version"`
 	NormalizationVersion string       `json:"normalization_version"`

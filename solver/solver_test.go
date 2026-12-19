@@ -205,3 +205,60 @@ func TestSolverServerStrictRejectsHTTPOnTargetAndFallbackSlots(t *testing.T) {
 		t.Fatalf("server_strict Solver.Solve 应拒绝 CaptionSlot 明文 http://，得到 %v", err)
 	}
 }
+
+func TestSolverEndpointTestDiscoverAndCatalogAPIs(t *testing.T) {
+	caller := &fakeCaller{
+		fn: func(call modelclient.Call) (modelclient.Result, error) {
+			return modelclient.Result{
+				Content: "OK",
+				Usage:   modelclient.TokenUsage{InputTokens: ptr64(5), OutputTokens: ptr64(1), TotalTokens: ptr64(6), Complete: true},
+			}, nil
+		},
+	}
+	s, err := solver.New(solver.Options{Caller: caller})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 未确认费用拒绝功能测试
+	if _, err := s.TestEndpoint(context.Background(), contract.EndpointTestRequest{
+		Target: contract.ModelSpec{Protocol: contract.ProtocolOpenAIChat, BaseURL: "https://models.example.com/v1", APIKey: "k", Model: "gpt-4o"},
+		Kind:   "functional", ConfirmCost: false,
+	}); err == nil || contract.AsError(err).Code != contract.CodeCostConfirmationRequired {
+		t.Fatalf("未确认费用应返回 cost_confirmation_required，得到 %v", err)
+	}
+	// 确认费用执行功能测试
+	tr, err := s.TestEndpoint(context.Background(), contract.EndpointTestRequest{
+		Target: contract.ModelSpec{Protocol: contract.ProtocolOpenAIChat, BaseURL: "https://models.example.com/v1", APIKey: "k", Model: "gpt-4o"},
+		Kind:   "functional", ConfirmCost: true,
+	})
+	if err != nil || !tr.Functional || tr.Usage == nil || !tr.Usage.Complete {
+		t.Fatalf("功能测试失败: tr=%+v err=%v", tr, err)
+	}
+	// 连通性测试与目录补全
+	reach, err := s.TestEndpoint(context.Background(), contract.EndpointTestRequest{
+		Target: contract.ModelSpec{Protocol: contract.ProtocolOpenAIChat, BaseURL: "https://models.example.com/v1", APIKey: "k", Model: "gpt-4o"},
+		Kind:   "reachability",
+	})
+	if err != nil || !reach.Reachable {
+		t.Fatalf("连通测试失败: reach=%+v err=%v", reach, err)
+	}
+	discovered, err := s.DiscoverModels(context.Background(), contract.EndpointSpec{
+		Protocol: contract.ProtocolOpenAIChat, BaseURL: "https://models.example.com/v1", APIKey: "k",
+	}, "openai")
+	if err != nil || len(discovered) != 1 || !discovered[0].MetadataMatched {
+		t.Fatalf("目录发现并补全异常: %+v err=%v", discovered, err)
+	}
+	vendors, err := s.CatalogVendors()
+	if err != nil || len(vendors) == 0 {
+		t.Fatalf("CatalogVendors 异常: err=%v", err)
+	}
+	entries, err := s.CatalogVendorModels("openai")
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("CatalogVendorModels 异常: err=%v", err)
+	}
+	match, err := s.LookupCatalog("openai", "gpt-4o")
+	if err != nil || !match.Found {
+		t.Fatalf("LookupCatalog 异常: %+v err=%v", match, err)
+	}
+}

@@ -22,6 +22,9 @@ import (
 	"github.com/onprs/ByebyeOCS-Tiku/solver"
 )
 
+// BuildVersion 由发布构建脚本通过 -ldflags 注入，开发态默认为 "dev"。
+var BuildVersion = "dev"
+
 // Dispatcher 统一调度 JSON-Envelope 方法并管理在途请求的取消生命周期。
 type Dispatcher struct {
 	solver        *solver.Solver
@@ -302,7 +305,9 @@ func (d *Dispatcher) unregisterCall(callID string) {
 func (d *Dispatcher) route(ctx context.Context, method string, payload json.RawMessage) (any, error) {
 	switch method {
 	case "meta.info":
-		return d.solver.MetaInfo(d.engineEnabled), nil
+		info := d.solver.MetaInfo(d.engineEnabled)
+		info.CoreVersion = BuildVersion
+		return info, nil
 
 	case "question.prepare":
 		var req contract.QuestionInput

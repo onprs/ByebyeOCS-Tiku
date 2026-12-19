@@ -70,6 +70,7 @@
       "properties": {
         "api_version": { "type": "string" },
         "abi_version": { "type": "integer", "minimum": 1 },
+        "core_version": { "type": "string" },
         "protocols": { "type": "array", "items": { "type": "string" } },
         "prompt_version": { "type": "string" },
         "normalization_version": { "type": "string" },

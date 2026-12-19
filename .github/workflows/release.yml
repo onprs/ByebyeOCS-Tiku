@@ -1,0 +1,181 @@
+name: 跨平台产物发布
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "手动演练构建版本号（仅上传 Workflow 产物，不创建 Release）"
+        required: false
+        default: "dev"
+
+permissions:
+  contents: read
+
+jobs:
+  build-sidecar-and-bundles:
+    name: 构建 Sidecar、WASM、Android 与契约包
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: 解析发布版本号
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${{ inputs.version || 'dev' }}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 构建多平台 tiku-bridge Sidecar
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          mkdir -p release-artifacts
+          LDFLAGS="-s -w -X github.com/onprs/ByebyeOCS-Tiku/bridge.BuildVersion=${VERSION}"
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            [[ "$os" == "windows" ]] && ext=".exe"
+            stage="stage-sidecar-${os}-${arch}"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -ldflags="$LDFLAGS" -o "$stage/tiku-bridge${ext}" ./cmd/tiku-bridge
+            if [[ "$os" == "windows" ]]; then
+              (cd "$stage" && zip -q "../release-artifacts/tiku-bridge-${VERSION}-${os}-${arch}.zip" "tiku-bridge${ext}")
+            else
+              tar -C "$stage" -czf "release-artifacts/tiku-bridge-${VERSION}-${os}-${arch}.tar.gz" "tiku-bridge${ext}"
+            fi
+          done
+      - name: 构建 Linux amd64 C-ABI 共享库
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          DIST_DIR: ${{ runner.temp }}/dist-linux
+        run: |
+          ./scripts/build-mobile.sh desktop
+          tar -C "$DIST_DIR" -czf "release-artifacts/libtiku-${VERSION}-linux-amd64.tar.gz" cabi-linux-amd64
+      - name: 构建 Android 多 ABI jniLibs
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          DIST_DIR: ${{ runner.temp }}/dist-android
+        run: |
+          ./scripts/build-mobile.sh android
+          tar -C "$DIST_DIR" -czf "release-artifacts/libtiku-${VERSION}-android-jniLibs.tar.gz" android-jniLibs
+      - name: 构建 WASM 纯计算包与 spec/v1 契约包
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          DIST_DIR: ${{ runner.temp }}/dist-wasm
+        run: |
+          ./scripts/build-mobile.sh wasm
+          tar -C "$DIST_DIR" -czf "release-artifacts/tiku-wasm-${VERSION}.tar.gz" wasm
+          tar -czf "release-artifacts/tiku-spec-v1-${VERSION}.tar.gz" spec/v1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-bundle
+          path: release-artifacts/*
+
+  build-macos-ios-cabi:
+    name: 构建 macOS C-ABI 与 iOS XCFramework
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: 解析发布版本号
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${{ inputs.version || 'dev' }}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 构建 macOS arm64 C-ABI 与 iOS XCFramework
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          DIST_DIR: ${{ runner.temp }}/dist-apple
+        run: |
+          mkdir -p release-artifacts
+          ./scripts/build-mobile.sh desktop
+          tar -C "$DIST_DIR" -czf "release-artifacts/libtiku-${VERSION}-darwin-arm64.tar.gz" cabi-darwin-arm64
+          ./scripts/build-mobile.sh ios
+          (cd "$DIST_DIR" && zip -qry "$GITHUB_WORKSPACE/release-artifacts/TikuCore-${VERSION}-ios.xcframework.zip" TikuCore.xcframework)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-apple-bundle
+          path: release-artifacts/*
+
+  build-windows-cabi:
+    name: 构建 Windows amd64 C-ABI
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: 解析发布版本号
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            "version=$env:GITHUB_REF_NAME" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            $v = "${{ inputs.version }}"
+            if ([string]::IsNullOrWhiteSpace($v)) { $v = "dev" }
+            "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+      - name: 构建 Windows amd64 C-ABI 共享库
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          $ver = "${{ steps.ver.outputs.version }}"
+          $dist = "${{ runner.temp }}\dist-win"
+          .\scripts\build-windows.ps1 -Target desktop -Version $ver -DistDir $dist
+          Compress-Archive -Path "$dist\cabi-windows-amd64" -DestinationPath "release-artifacts\libtiku-$ver-windows-amd64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-bundle
+          path: release-artifacts/*
+
+  publish-release:
+    name: 汇总校验并发布 GitHub Release
+    if: github.ref_type == 'tag'
+    needs:
+      - build-sidecar-and-bundles
+      - build-macos-ios-cabi
+      - build-windows-cabi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+      - name: 生成 SHA256SUMS.txt
+        run: |
+          cd all-artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: 创建或更新 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PRERELEASE_FLAG=""
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" all-artifacts/* --clobber
+          else
+            gh release create "$TAG" all-artifacts/* --title "$TAG" --generate-notes $PRERELEASE_FLAG
+          fi

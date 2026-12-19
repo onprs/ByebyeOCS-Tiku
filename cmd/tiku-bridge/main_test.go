@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -333,5 +334,44 @@ func TestStdioCancelNeverStarvesWhenConcurrencyFull(t *testing.T) {
 	}
 	if !results["queued-meta-2"].OK {
 		t.Fatalf("排队请求在取消释放槽位后应顺利完成: %+v", results["queued-meta-2"])
+	}
+}
+
+func TestVersionConfigFileAndMaxBodyLimit(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"version"}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "tiku-bridge") || !strings.Contains(stdout.String(), "api=v1") {
+		t.Fatalf("version 输出异常: %q", stdout.String())
+	}
+
+	// 验证配置文件加载，并在 serve 模式强制锁死 allow_local_file_media=false
+	cfgPath := filepath.Join(t.TempDir(), "bridge.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"client":{"network_policy":"client_system","allow_local_file_media":true},"enable_engine":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadRuntimeConfigFile(cfgPath)
+	if err != nil || !cfg.EnableEngine || cfg.Client.NetworkPolicy != contract.NetworkPolicyClientSystem || !cfg.Client.AllowLocalFileMedia {
+		t.Fatalf("配置文件加载异常: cfg=%+v err=%v", cfg, err)
+	}
+
+	// 验证超过 MaxBodyBytes 返回 413 与 media_limit_exceeded
+	disp, err := bridge.New(contract.RuntimeConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disp.Close()
+	srv := httptest.NewServer(newHTTPHandler(disp, httpHandlerOptions{MaxBodyBytes: 64}))
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/v1/rpc", "application/json", strings.NewReader(strings.Repeat("x", 200)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(string(raw), `"code":"media_limit_exceeded"`) {
+		t.Fatalf("超长请求体应返回 413 media_limit_exceeded，得到 status=%d body=%s", resp.StatusCode, raw)
 	}
 }

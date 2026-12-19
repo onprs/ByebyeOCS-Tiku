@@ -83,9 +83,10 @@ go build -o tiku-bridge ./cmd/tiku-bridge
   ```bash
   TIKU_TOKEN="<服务令牌>" ./tiku-bridge serve --listen 127.0.0.1:18093 --token-env TIKU_TOKEN
   ```
-  或监听本地套接字：
+  支持通过 `--config <runtime.json>` 预载运行时与初始模型配置，也支持监听本地套接字或查看版本：
   ```bash
   ./tiku-bridge serve --listen unix:///tmp/tiku-bridge.sock
+  ./tiku-bridge version
   ```
 - **stdio NDJSON 子进程模式**（适合 Python / Node.js / Electron / Tauri 拉起）：
   ```bash

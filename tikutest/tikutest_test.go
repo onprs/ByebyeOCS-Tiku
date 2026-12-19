@@ -71,3 +71,46 @@ func TestFakeUpstreamErrorStatusMapping(t *testing.T) {
 		t.Fatalf("期望 model_auth_failed，得到 %v", err)
 	}
 }
+
+func TestStandaloneMultiProtocolFakeUpstream(t *testing.T) {
+	upstream, err := tikutest.NewStandaloneFakeUpstream(func(req tikutest.ChatRequest) tikutest.ChatReply {
+		return tikutest.ChatReply{
+			Content:          "<answer>" + req.Protocol + "</answer>",
+			PromptTokens:     20,
+			CompletionTokens: 5,
+			TotalTokens:      25,
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstream.Close()
+
+	client, err := upstream.NewStandaloneClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		proto   string
+		baseURL string
+		key     string
+		model   string
+	}{
+		{tiku.ProtocolOpenAIChat, upstream.BaseURL, "k1", "gpt-4o"},
+		{tiku.ProtocolAnthropicMessages, upstream.ServerURL, "k2", "claude-sonnet-4-5"},
+		{tiku.ProtocolGeminiGenerate, upstream.ServerURL, "k3", "gemini-2.5-flash"},
+		{tiku.ProtocolOllamaChat, upstream.ServerURL, "", "qwen2.5"},
+	}
+	for _, tc := range cases {
+		res, err := client.Chat(context.Background(), tiku.ClientCall{
+			Protocol: tc.proto, BaseURL: tc.baseURL, APIKey: tc.key, Model: tc.model, Prompt: "题", MaxOutputTokens: 32,
+		})
+		if err != nil || res.Content != "<answer>"+tc.proto+"</answer>" || !res.Usage.Complete {
+			t.Fatalf("协议 %s 夹具调用失败: res=%+v err=%v", tc.proto, res, err)
+		}
+		if err := client.Reachability(context.Background(), tc.proto, tc.baseURL, tc.key); err != nil {
+			t.Fatalf("协议 %s 目录探测失败: %v", tc.proto, err)
+		}
+	}
+}

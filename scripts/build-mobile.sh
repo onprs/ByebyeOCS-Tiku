@@ -3,11 +3,13 @@ set -euo pipefail
 
 # 跨平台与移动端原生产物构建脚本（兼容 macOS 默认 Bash 3.2 与 Linux Bash 4/5）。
 # 用法：
-#   ./scripts/build-mobile.sh desktop          # 构建当前平台 C-ABI 共享库
-#   ./scripts/build-mobile.sh android          # 使用 ANDROID_NDK_HOME 构建多 ABI Android .so
-#   ./scripts/build-mobile.sh ios              # 在 macOS/Xcode 环境构建 iOS XCFramework
-#   ./scripts/build-mobile.sh wasm             # 构建 wasip1 与 js WASM 纯计算产物
-#   ./scripts/build-mobile.sh sidecar          # 构建当前平台 tiku-bridge 二进制
+#   ./scripts/build-mobile.sh desktop            # 构建当前平台 C-ABI 共享库
+#   ./scripts/build-mobile.sh android            # 使用 Android NDK 构建多 ABI Android .so
+#   ./scripts/build-mobile.sh ios                # 在 macOS/Xcode 环境构建 iOS XCFramework（含真机与模拟器）
+#   ./scripts/build-mobile.sh gomobile-android   # 使用 gomobile 构建 Android AAR
+#   ./scripts/build-mobile.sh gomobile-ios       # 使用 gomobile 构建 iOS XCFramework
+#   ./scripts/build-mobile.sh wasm               # 构建 wasip1 与 js WASM 纯计算产物
+#   ./scripts/build-mobile.sh sidecar            # 构建当前平台 tiku-bridge 二进制
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -15,7 +17,8 @@ cd "$ROOT_DIR"
 DIST_DIR="${DIST_DIR:-$ROOT_DIR/dist}"
 TARGET="${1:-}"
 GO_TAGS="${GO_TAGS:-}"
-LDFLAGS="-s -w"
+VERSION="${VERSION:-dev}"
+LDFLAGS="-s -w -X github.com/onprs/ByebyeOCS-Tiku/bridge.BuildVersion=${VERSION}"
 
 tag_args=()
 if [[ -n "$GO_TAGS" ]]; then
@@ -62,9 +65,9 @@ build_desktop() {
 }
 
 build_android() {
-  local ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+  local ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-${ANDROID_NDK_LATEST_HOME:-}}}"
   if [[ -z "$ndk" ]]; then
-    echo "缺少 ANDROID_NDK_HOME 或 ANDROID_NDK_ROOT 环境变量" >&2
+    echo "缺少 ANDROID_NDK_HOME / ANDROID_NDK_ROOT / ANDROID_NDK_LATEST_HOME 环境变量" >&2
     exit 1
   fi
   local api="${ANDROID_API_LEVEL:-24}"
@@ -103,12 +106,14 @@ build_ios() {
     echo "构建 iOS XCFramework 需要在 macOS + Xcode 环境中执行" >&2
     exit 1
   fi
+  local min_ver="${IOS_MIN_VERSION:-14.0}"
+  local clangwrap="$ROOT_DIR/scripts/ios-clangwrap.sh"
   local work_dir="$DIST_DIR/ios-work"
   local out_xc="$DIST_DIR/TikuCore.xcframework"
   rm -rf "$work_dir" "$out_xc"
-  mkdir -p "$work_dir/ios-arm64/headers" "$work_dir/sim-arm64/headers"
+  mkdir -p "$work_dir/ios-arm64/headers" "$work_dir/sim-universal/headers"
   cp "$ROOT_DIR/adapters/cabi/include/tiku.h" "$work_dir/ios-arm64/headers/tiku.h"
-  cp "$ROOT_DIR/adapters/cabi/include/tiku.h" "$work_dir/sim-arm64/headers/tiku.h"
+  cp "$ROOT_DIR/adapters/cabi/include/tiku.h" "$work_dir/sim-universal/headers/tiku.h"
 
   cat >"$work_dir/ios-arm64/headers/module.modulemap" <<'EOF'
 module TikuCore {
@@ -116,33 +121,63 @@ module TikuCore {
   export *
 }
 EOF
-  cp "$work_dir/ios-arm64/headers/module.modulemap" "$work_dir/sim-arm64/headers/module.modulemap"
+  cp "$work_dir/ios-arm64/headers/module.modulemap" "$work_dir/sim-universal/headers/module.modulemap"
 
-  local ios_sdk sim_sdk
-  ios_sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
-  sim_sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-
+  # 1. iOS 真机 arm64
   CGO_ENABLED=1 GOOS=ios GOARCH=arm64 \
-    CC="$(xcrun --sdk iphoneos --find clang)" \
-    CGO_CFLAGS="-isysroot $ios_sdk -miphoneos-version-min=14.0" \
-    CGO_LDFLAGS="-isysroot $ios_sdk -miphoneos-version-min=14.0" \
+    IOS_SDK=iphoneos IOS_TARGET="arm64-apple-ios${min_ver}" \
+    CC="$clangwrap" \
     go build ${tag_args[@]+"${tag_args[@]}"} -buildmode=c-archive -ldflags="$LDFLAGS" \
     -o "$work_dir/ios-arm64/libtiku.a" ./adapters/cabi
   rm -f "$work_dir/ios-arm64/libtiku.h"
 
+  # 2. iOS 模拟器 arm64（Apple Silicon）
   CGO_ENABLED=1 GOOS=ios GOARCH=arm64 \
-    CC="$(xcrun --sdk iphonesimulator --find clang)" \
-    CGO_CFLAGS="-isysroot $sim_sdk -mios-simulator-version-min=14.0 -target arm64-apple-ios14.0-simulator" \
-    CGO_LDFLAGS="-isysroot $sim_sdk -mios-simulator-version-min=14.0 -target arm64-apple-ios14.0-simulator" \
+    IOS_SDK=iphonesimulator IOS_TARGET="arm64-apple-ios${min_ver}-simulator" \
+    CC="$clangwrap" \
     go build ${tag_args[@]+"${tag_args[@]}"} -buildmode=c-archive -ldflags="$LDFLAGS" \
-    -o "$work_dir/sim-arm64/libtiku.a" ./adapters/cabi
-  rm -f "$work_dir/sim-arm64/libtiku.h"
+    -o "$work_dir/sim-arm64.a" ./adapters/cabi
+  rm -f "$work_dir/sim-arm64.h"
+
+  # 3. iOS 模拟器 x86_64（Intel Mac）并合并为通用模拟器静态库
+  CGO_ENABLED=1 GOOS=ios GOARCH=amd64 \
+    IOS_SDK=iphonesimulator IOS_TARGET="x86_64-apple-ios${min_ver}-simulator" \
+    CC="$clangwrap" \
+    go build ${tag_args[@]+"${tag_args[@]}"} -buildmode=c-archive -ldflags="$LDFLAGS" \
+    -o "$work_dir/sim-amd64.a" ./adapters/cabi
+  rm -f "$work_dir/sim-amd64.h"
+
+  lipo -create "$work_dir/sim-arm64.a" "$work_dir/sim-amd64.a" -output "$work_dir/sim-universal/libtiku.a"
 
   xcodebuild -create-xcframework \
     -library "$work_dir/ios-arm64/libtiku.a" -headers "$work_dir/ios-arm64/headers" \
-    -library "$work_dir/sim-arm64/libtiku.a" -headers "$work_dir/sim-arm64/headers" \
+    -library "$work_dir/sim-universal/libtiku.a" -headers "$work_dir/sim-universal/headers" \
     -output "$out_xc"
+  rm -rf "$work_dir"
   echo "已输出 iOS XCFramework：$out_xc"
+}
+
+build_gomobile_android() {
+  local api="${ANDROID_API_LEVEL:-24}"
+  local out_aar="$DIST_DIR/tikumobile.aar"
+  (
+    cd "$ROOT_DIR/adapters/mobile"
+    gomobile bind -target=android -androidapi="$api" ${tag_args[@]+"${tag_args[@]}"} -ldflags="$LDFLAGS" -o "$out_aar" .
+  )
+  echo "已输出 gomobile Android AAR：$out_aar"
+}
+
+build_gomobile_ios() {
+  if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "构建 gomobile iOS XCFramework 需要在 macOS + Xcode 环境中执行" >&2
+    exit 1
+  fi
+  local out_xc="$DIST_DIR/TikuMobile.xcframework"
+  (
+    cd "$ROOT_DIR/adapters/mobile"
+    gomobile bind -target=ios ${tag_args[@]+"${tag_args[@]}"} -ldflags="$LDFLAGS" -o "$out_xc" .
+  )
+  echo "已输出 gomobile iOS XCFramework：$out_xc"
 }
 
 build_wasm() {
@@ -169,10 +204,12 @@ case "$TARGET" in
   desktop) build_desktop ;;
   android) build_android ;;
   ios) build_ios ;;
+  gomobile-android) build_gomobile_android ;;
+  gomobile-ios) build_gomobile_ios ;;
   wasm) build_wasm ;;
   sidecar) build_sidecar ;;
   *)
-    echo "用法: $0 <desktop|android|ios|wasm|sidecar>" >&2
+    echo "用法: $0 <desktop|android|ios|gomobile-android|gomobile-ios|wasm|sidecar>" >&2
     exit 1
     ;;
 esac
