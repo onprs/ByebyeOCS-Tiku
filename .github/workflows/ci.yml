@@ -55,7 +55,7 @@ jobs:
       - name: WASM 与脚本语法检查
         if: runner.os == 'Linux'
         run: |
-          bash -n scripts/build-mobile.sh scripts/ios-clangwrap.sh
+          bash -n scripts/build-mobile.sh
           GOOS=wasip1 GOARCH=wasm go build -o "${{ runner.temp }}/tiku.wasip1.wasm" ./adapters/wasm
           GOOS=js GOARCH=wasm go build -o "${{ runner.temp }}/tiku.js.wasm" ./adapters/wasm
       - name: 跨语言契约、stdio 与 C-ABI ctypes 验收（Linux）

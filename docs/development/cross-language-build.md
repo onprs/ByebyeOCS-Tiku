@@ -32,7 +32,7 @@ go build -tags tiku_no_builtin_catalog ./...
   ```bash
   ./scripts/build-mobile.sh android
   ```
-- **iOS XCFramework**（需在 macOS + Xcode 环境执行，内部经由 `scripts/ios-clangwrap.sh` 分别编译真机 `arm64` 与模拟器通用静态库）：
+- **iOS XCFramework**（需在 macOS + Xcode 环境执行，通过显式 `CGO_CFLAGS`/`CGO_LDFLAGS` 目标三元组分别编译真机 `arm64` 与模拟器通用静态库）：
   ```bash
   ./scripts/build-mobile.sh ios
   ```

@@ -107,7 +107,12 @@ build_ios() {
     exit 1
   fi
   local min_ver="${IOS_MIN_VERSION:-14.0}"
-  local clangwrap="$ROOT_DIR/scripts/ios-clangwrap.sh"
+  local ios_sdk ios_cc sim_sdk sim_cc
+  ios_sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+  ios_cc="$(xcrun --sdk iphoneos --find clang)"
+  sim_sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+  sim_cc="$(xcrun --sdk iphonesimulator --find clang)"
+
   local work_dir="$DIST_DIR/ios-work"
   local out_xc="$DIST_DIR/TikuCore.xcframework"
   rm -rf "$work_dir" "$out_xc"
@@ -123,26 +128,30 @@ module TikuCore {
 EOF
   cp "$work_dir/ios-arm64/headers/module.modulemap" "$work_dir/sim-universal/headers/module.modulemap"
 
+  # 显式将目标三元组与 SDK 写入 CGO_CFLAGS/CGO_LDFLAGS，确保 Go 构建缓存严格区分真机 arm64 与模拟器 arm64。
   # 1. iOS 真机 arm64
   CGO_ENABLED=1 GOOS=ios GOARCH=arm64 \
-    IOS_SDK=iphoneos IOS_TARGET="arm64-apple-ios${min_ver}" \
-    CC="$clangwrap" \
+    CC="$ios_cc" \
+    CGO_CFLAGS="-O2 -target arm64-apple-ios${min_ver} -isysroot '$ios_sdk'" \
+    CGO_LDFLAGS="-target arm64-apple-ios${min_ver} -isysroot '$ios_sdk'" \
     go build ${tag_args[@]+"${tag_args[@]}"} -buildmode=c-archive -ldflags="$LDFLAGS" \
     -o "$work_dir/ios-arm64/libtiku.a" ./adapters/cabi
   rm -f "$work_dir/ios-arm64/libtiku.h"
 
   # 2. iOS 模拟器 arm64（Apple Silicon）
   CGO_ENABLED=1 GOOS=ios GOARCH=arm64 \
-    IOS_SDK=iphonesimulator IOS_TARGET="arm64-apple-ios${min_ver}-simulator" \
-    CC="$clangwrap" \
+    CC="$sim_cc" \
+    CGO_CFLAGS="-O2 -target arm64-apple-ios${min_ver}-simulator -isysroot '$sim_sdk'" \
+    CGO_LDFLAGS="-target arm64-apple-ios${min_ver}-simulator -isysroot '$sim_sdk'" \
     go build ${tag_args[@]+"${tag_args[@]}"} -buildmode=c-archive -ldflags="$LDFLAGS" \
     -o "$work_dir/sim-arm64.a" ./adapters/cabi
   rm -f "$work_dir/sim-arm64.h"
 
   # 3. iOS 模拟器 x86_64（Intel Mac）并合并为通用模拟器静态库
   CGO_ENABLED=1 GOOS=ios GOARCH=amd64 \
-    IOS_SDK=iphonesimulator IOS_TARGET="x86_64-apple-ios${min_ver}-simulator" \
-    CC="$clangwrap" \
+    CC="$sim_cc" \
+    CGO_CFLAGS="-O2 -target x86_64-apple-ios${min_ver}-simulator -isysroot '$sim_sdk'" \
+    CGO_LDFLAGS="-target x86_64-apple-ios${min_ver}-simulator -isysroot '$sim_sdk'" \
     go build ${tag_args[@]+"${tag_args[@]}"} -buildmode=c-archive -ldflags="$LDFLAGS" \
     -o "$work_dir/sim-amd64.a" ./adapters/cabi
   rm -f "$work_dir/sim-amd64.h"
