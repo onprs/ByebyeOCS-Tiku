@@ -13,7 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/onprs/ByebyeOCS-Tiku/internal/engine"
+	"github.com/onprs/ByebyeOCS-Tiku/contract"
+	"github.com/onprs/ByebyeOCS-Tiku/internal/protocol"
 )
 
 func tlsClient(t *testing.T, handler http.HandlerFunc) (*Client, string) {
@@ -37,8 +38,8 @@ func TestMapErrorDoesNotLeakRawError(t *testing.T) {
 	question := "敏感题干内容"
 	cases := []error{
 		errors.New("POST https://internal.example?api_key=" + secret + "&question=" + question + ": 500"),
-		&engine.Error{Code: "model_unavailable", Message: secret + " " + question},
-		engine.ModelError(errors.New("upstream body " + secret + " " + question)),
+		&contract.Error{Code: "model_unavailable", Message: secret + " " + question},
+		protocol.ModelError(errors.New("upstream body " + secret + " " + question)),
 	}
 	for _, raw := range cases {
 		mapped := mapError(raw)
@@ -54,8 +55,8 @@ func TestMapErrorDoesNotLeakRawError(t *testing.T) {
 	}
 }
 
-func TestUsageFromEngineRejectsNegativeCounts(t *testing.T) {
-	usage := usageFromEngine(engine.TokenUsage{Present: true, Complete: true, InputTokens: -1, OutputTokens: 2, TotalTokens: 1})
+func TestUsageFromProtocolRejectsNegativeCounts(t *testing.T) {
+	usage := usageFromProtocol(protocol.TokenUsage{Present: true, Complete: true, InputTokens: -1, OutputTokens: 2, TotalTokens: 1})
 	if usage.Complete || usage.InputTokens != nil || usage.OutputTokens == nil || usage.TotalTokens == nil {
 		t.Fatalf("无效用量不应作为完整事实：%+v", usage)
 	}
@@ -81,7 +82,7 @@ func TestLargeResponseIsBounded(t *testing.T) {
 		_, _ = w.Write(suffix)
 	})
 	_, err := client.Chat(context.Background(), Call{
-		Protocol: engine.ProtocolOpenAIChat, BaseURL: baseURL, APIKey: "test-key",
+		Protocol: contract.ProtocolOpenAIChat, BaseURL: baseURL, APIKey: "test-key",
 		Model: "fixture-model", Prompt: "题目", MaxOutputTokens: 16,
 	})
 	if err == nil {
@@ -96,5 +97,20 @@ func TestLargeResponseIsBounded(t *testing.T) {
 	}
 	if strings.Contains(mapped.Error(), "AAAA") || len(mapped.Error()) > 64 {
 		t.Fatalf("超大响应错误包含原始内容: %q", mapped.Error())
+	}
+}
+
+func TestServerStrictRejectsPlainHTTPInChatAndDiscover(t *testing.T) {
+	client, err := NewWithOptions(Options{Timeout: 3 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Chat(context.Background(), Call{
+		Protocol: contract.ProtocolOpenAIChat, BaseURL: "http://models.example.com/v1", APIKey: "k", Model: "gpt-4o", Prompt: "题",
+	}); err == nil || contract.AsError(err).Code != contract.CodeInvalidBaseURL {
+		t.Fatalf("server_strict Chat 应拒绝明文 http://，得到 %v", err)
+	}
+	if _, err := client.DiscoverModels(context.Background(), contract.ProtocolOpenAIChat, "http://models.example.com/v1", "k"); err == nil || contract.AsError(err).Code != contract.CodeInvalidBaseURL {
+		t.Fatalf("server_strict DiscoverModels 应拒绝明文 http://，得到 %v", err)
 	}
 }

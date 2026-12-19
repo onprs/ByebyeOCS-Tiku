@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/onprs/ByebyeOCS-Tiku/spec/v1/schema/envelope.schema.json",
+  "title": "TikuEnvelope",
+  "description": "ByebyeOCS-Tiku 统一跨语言调度总线请求与响应信封",
+  "$defs": {
+    "EnvelopeRequest": {
+      "type": "object",
+      "required": ["method"],
+      "properties": {
+        "api_version": { "type": "string", "const": "v1", "default": "v1" },
+        "call_id": { "type": "string", "maxLength": 200 },
+        "method": { "type": "string", "minLength": 1 },
+        "timeout_ms": { "type": "integer", "minimum": 0 },
+        "payload": {}
+      },
+      "additionalProperties": false
+    },
+    "EnvelopeResponse": {
+      "type": "object",
+      "required": ["api_version", "ok", "meta"],
+      "properties": {
+        "api_version": { "type": "string", "const": "v1" },
+        "call_id": { "type": "string" },
+        "ok": { "type": "boolean" },
+        "data": {},
+        "error": { "$ref": "error.schema.json" },
+        "meta": {
+          "type": "object",
+          "required": ["latency_ms"],
+          "properties": {
+            "latency_ms": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

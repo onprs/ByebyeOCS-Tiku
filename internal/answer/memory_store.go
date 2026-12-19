@@ -122,8 +122,8 @@ func (m *MemoryStore) PutCache(_ context.Context, entry CacheEntry) (string, boo
 	defer m.mu.Unlock()
 	now := m.now()
 	var cutoff time.Time
-	if entry.MaxAge > 0 {
-		cutoff = now.Add(-entry.MaxAge)
+	if maxAge := entry.EffectiveMaxAge(); maxAge > 0 {
+		cutoff = now.Add(-maxAge)
 	}
 	for _, item := range m.cacheEntries {
 		if item.CacheKey != entry.CacheKey || item.InvalidatedAt != nil {
@@ -194,8 +194,8 @@ func (m *MemoryStore) PutAudioTranscription(_ context.Context, item AudioTranscr
 	defer m.mu.Unlock()
 	now := m.now()
 	var cutoff time.Time
-	if item.MaxAge > 0 {
-		cutoff = now.Add(-item.MaxAge)
+	if maxAge := item.EffectiveMaxAge(); maxAge > 0 {
+		cutoff = now.Add(-maxAge)
 	}
 	for _, existing := range m.transcriptions {
 		if existing.CacheKey != item.CacheKey || existing.InvalidatedAt != nil {

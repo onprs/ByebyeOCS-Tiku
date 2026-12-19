@@ -1,4 +1,4 @@
-package engine
+package protocol
 
 import (
 	"regexp"
@@ -40,6 +40,18 @@ func ExtractAnswer(content, reasoning, kind string) string {
 func ExtractAnswerText(content, reasoning string) string {
 	raw, _ := extractTaggedAnswer(content, reasoning)
 	return raw
+}
+
+// ExtractSubmissionAnswer 保留单选与判断的完整选项文本，避免 WHO、HTTP、true 等被截断为首字母。
+func ExtractSubmissionAnswer(content, reasoning, kind string) string {
+	if kind == "single" || kind == "judgement" {
+		raw := ExtractAnswerText(content, reasoning)
+		if kind == "single" && len(raw) == 1 && (raw[0] >= 'a' && raw[0] <= 'z') {
+			return strings.ToUpper(raw)
+		}
+		return raw
+	}
+	return ExtractAnswer(content, reasoning, kind)
 }
 
 func extractTaggedAnswer(content, reasoning string) (string, bool) {

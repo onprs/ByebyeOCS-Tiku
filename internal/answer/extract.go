@@ -1,14 +1,12 @@
 package answer
 
 import (
-	"strings"
-
-	"github.com/onprs/ByebyeOCS-Tiku/internal/engine"
+	"github.com/onprs/ByebyeOCS-Tiku/internal/protocol"
 )
 
 // ExtractAnswer 复用核心提取规则解析答案并按题型收敛。
 func ExtractAnswer(content, reasoning, kind string) string {
-	return engine.ExtractAnswer(content, reasoning, kind)
+	return protocol.ExtractAnswer(content, reasoning, kind)
 }
 
 // ExtractSubmissionAnswer 保留单选/判断的完整正文，避免 WHO、HTTP、true
@@ -18,12 +16,5 @@ func ExtractSubmissionAnswer(content, reasoning, kind string) string {
 }
 
 func extractSubmissionAnswer(content, reasoning, kind string) string {
-	if kind == "single" || kind == "judgement" {
-		raw := engine.ExtractAnswerText(content, reasoning)
-		if kind == "single" && len(raw) == 1 && (raw[0] >= 'a' && raw[0] <= 'z') {
-			return strings.ToUpper(raw)
-		}
-		return raw
-	}
-	return ExtractAnswer(content, reasoning, kind)
+	return protocol.ExtractSubmissionAnswer(content, reasoning, kind)
 }

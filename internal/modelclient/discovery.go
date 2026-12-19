@@ -11,7 +11,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/onprs/ByebyeOCS-Tiku/internal/engine"
+	"github.com/onprs/ByebyeOCS-Tiku/contract"
+	"github.com/onprs/ByebyeOCS-Tiku/internal/netguard"
 )
 
 const (
@@ -23,36 +24,36 @@ const (
 var errInvalidDiscovery = errors.New("上游模型目录无效或不完整")
 
 // DiscoveredModel 是上游模型目录中的公开元数据，不包含任何密钥或请求内容。
-type DiscoveredModel struct {
-	ID                string   `json:"id"`
-	DisplayName       string   `json:"display_name"`
-	OwnedBy           string   `json:"owned_by,omitempty"`
-	Capabilities      []string `json:"capabilities,omitempty"`
-	Context           int      `json:"context,omitempty"`
-	MetadataMatched   bool     `json:"metadata_matched,omitempty"`
-	ConfiguredModelID string   `json:"configured_model_id,omitempty"`
-}
+type DiscoveredModel = contract.DiscoveredModel
 
 // DiscoverModels 从提供商的模型目录读取模型标识。
 // 不同协议使用各自的只读目录接口；调用不会产生模型回答用量。
-func (c *Client) DiscoverModels(ctx context.Context, protocol, baseURL, apiKey string) ([]DiscoveredModel, error) {
-	if strings.TrimSpace(protocol) == "" {
-		protocol = engine.ProtocolOpenAIChat
+func (c *Client) DiscoverModels(ctx context.Context, protocolName, baseURL, apiKey string) ([]DiscoveredModel, error) {
+	if strings.TrimSpace(protocolName) == "" {
+		protocolName = contract.ProtocolOpenAIChat
 	}
 	if strings.TrimSpace(baseURL) == "" {
-		return nil, &Error{Code: "model_unavailable", Message: safeMessage("model_unavailable")}
+		return nil, newSafeError(contract.CodeModelUnavailable)
 	}
-	switch protocol {
-	case engine.ProtocolOpenAIChat:
+	switch protocolName {
+	case contract.ProtocolOpenAIChat, contract.ProtocolAnthropicMessages, contract.ProtocolGeminiGenerate, contract.ProtocolOllamaChat:
+	default:
+		return nil, newSafeError(contract.CodeUnsupportedProtocol)
+	}
+	if err := netguard.ValidateBaseURLWithPolicy(baseURL, c.NetworkPolicy(), c.allowLoopback); err != nil {
+		return nil, err
+	}
+	switch protocolName {
+	case contract.ProtocolOpenAIChat:
 		return c.discoverOpenAI(ctx, baseURL, apiKey)
-	case engine.ProtocolAnthropicMessages:
+	case contract.ProtocolAnthropicMessages:
 		return c.discoverAnthropic(ctx, baseURL, apiKey)
-	case engine.ProtocolGeminiGenerate:
+	case contract.ProtocolGeminiGenerate:
 		return c.discoverGemini(ctx, baseURL, apiKey)
-	case engine.ProtocolOllamaChat:
+	case contract.ProtocolOllamaChat:
 		return c.discoverOllama(ctx, baseURL, apiKey)
 	default:
-		return nil, &Error{Code: "unsupported_protocol", Message: safeMessage("unsupported_protocol")}
+		return nil, newSafeError(contract.CodeUnsupportedProtocol)
 	}
 }
 
@@ -290,19 +291,19 @@ func (c *Client) getJSON(ctx context.Context, endpoint string, headers map[strin
 	response, err := client.Do(request)
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return &Error{Code: "upstream_timeout", Message: safeMessage("upstream_timeout")}
+			return newSafeError(contract.CodeUpstreamTimeout)
 		}
 		if errors.Is(ctx.Err(), context.Canceled) {
-			return &Error{Code: "request_cancelled", Message: safeMessage("request_cancelled")}
+			return newSafeError(contract.CodeRequestCancelled)
 		}
-		if errors.Is(err, engine.ErrResponseTooLarge) {
-			return &Error{Code: "response_too_large", Message: safeMessage("response_too_large")}
+		if errors.Is(err, netguard.ErrResponseTooLarge) {
+			return newSafeError(contract.CodeResponseTooLarge)
 		}
 		var timeout net.Error
 		if errors.As(err, &timeout) && timeout.Timeout() {
-			return &Error{Code: "upstream_timeout", Message: safeMessage("upstream_timeout")}
+			return newSafeError(contract.CodeUpstreamTimeout)
 		}
-		return &Error{Code: "model_unavailable", Message: safeMessage("model_unavailable")}
+		return newSafeError(contract.CodeModelUnavailable)
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -311,16 +312,26 @@ func (c *Client) getJSON(ctx context.Context, endpoint string, headers map[strin
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxDiscoveryResponseBytes+1))
 	if err != nil {
-		if errors.Is(err, engine.ErrResponseTooLarge) || int64(len(data)) > maxDiscoveryResponseBytes {
-			return &Error{Code: "response_too_large", Message: safeMessage("response_too_large")}
+		if errors.Is(err, netguard.ErrResponseTooLarge) || int64(len(data)) > maxDiscoveryResponseBytes {
+			return newSafeError(contract.CodeResponseTooLarge)
 		}
-		return &Error{Code: "model_unavailable", Message: safeMessage("model_unavailable")}
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return newSafeError(contract.CodeUpstreamTimeout)
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return newSafeError(contract.CodeRequestCancelled)
+		}
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			return newSafeError(contract.CodeUpstreamTimeout)
+		}
+		return newSafeError(contract.CodeModelUnavailable)
 	}
 	if int64(len(data)) > maxDiscoveryResponseBytes {
-		return &Error{Code: "response_too_large", Message: safeMessage("response_too_large")}
+		return newSafeError(contract.CodeResponseTooLarge)
 	}
 	if err := json.Unmarshal(data, target); err != nil {
-		return &Error{Code: "model_unavailable", Message: safeMessage("model_unavailable")}
+		return newSafeError(contract.CodeModelUnavailable)
 	}
 	return nil
 }
@@ -328,22 +339,22 @@ func (c *Client) getJSON(ctx context.Context, endpoint string, headers map[strin
 func discoveryHTTPError(status int) error {
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return &Error{Code: "model_auth_failed", Message: safeMessage("model_auth_failed")}
+		return newSafeError(contract.CodeModelAuthFailed)
 	case http.StatusTooManyRequests:
-		return &Error{Code: "upstream_rate_limited", Message: safeMessage("upstream_rate_limited")}
+		return newSafeError(contract.CodeUpstreamRateLimited)
 	default:
-		return &Error{Code: "model_unavailable", Message: safeMessage("model_unavailable")}
+		return newSafeError(contract.CodeModelUnavailable)
 	}
 }
 
 func discoveryError(err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
-		return &Error{Code: "upstream_timeout", Message: safeMessage("upstream_timeout")}
+		return newSafeError(contract.CodeUpstreamTimeout)
 	}
 	if errors.Is(err, context.Canceled) {
-		return &Error{Code: "request_cancelled", Message: safeMessage("request_cancelled")}
+		return newSafeError(contract.CodeRequestCancelled)
 	}
-	return &Error{Code: "model_unavailable", Message: safeMessage("model_unavailable")}
+	return newSafeError(contract.CodeModelUnavailable)
 }
 
 func bearerHeaders(apiKey string) map[string]string {
@@ -354,7 +365,7 @@ func bearerHeaders(apiKey string) map[string]string {
 }
 
 func appendPath(raw, suffix string) (string, error) {
-	if err := engine.ValidateEndpoint(raw); err != nil || strings.TrimSpace(raw) == "" {
+	if err := netguard.ValidateEndpoint(raw); err != nil || strings.TrimSpace(raw) == "" {
 		return "", errors.New("服务地址无效")
 	}
 	parsed, err := url.Parse(raw)
@@ -371,7 +382,7 @@ func geminiModelsEndpoint(raw string) (string, error) {
 }
 
 func ollamaTagsEndpoint(raw string) (string, error) {
-	if err := engine.ValidateEndpoint(raw); err != nil || strings.TrimSpace(raw) == "" {
+	if err := netguard.ValidateEndpoint(raw); err != nil || strings.TrimSpace(raw) == "" {
 		return "", errors.New("服务地址无效")
 	}
 	parsed, err := url.Parse(raw)
@@ -389,7 +400,7 @@ func ollamaTagsEndpoint(raw string) (string, error) {
 }
 
 func appendVersionedPath(raw, version, suffix string) (string, error) {
-	if err := engine.ValidateEndpoint(raw); err != nil || strings.TrimSpace(raw) == "" {
+	if err := netguard.ValidateEndpoint(raw); err != nil || strings.TrimSpace(raw) == "" {
 		return "", errors.New("服务地址无效")
 	}
 	parsed, err := url.Parse(raw)

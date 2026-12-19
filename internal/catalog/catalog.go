@@ -7,18 +7,17 @@ package catalog
 import (
 	"bytes"
 	"compress/gzip"
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
-)
 
-//go:embed data/snapshot.json.gz
-var builtin []byte
+	"github.com/onprs/ByebyeOCS-Tiku/contract"
+)
 
 // 权威厂商顺序：同名模型在多个厂商下出现时，按此顺序优先选取。
 var authority = []string{
@@ -56,25 +55,25 @@ type SnapshotEntry struct {
 
 // Entry 是索引中的模型条目。
 type Entry struct {
-	ID        string
-	Vendor    string
-	Model     string
-	Name      string
-	Vision    bool
-	Audio     bool
-	ToolCall  bool
-	Reasoning bool
-	Context   int
-	Canonical string
+	ID        string `json:"id"`
+	Vendor    string `json:"vendor"`
+	Model     string `json:"model"`
+	Name      string `json:"name"`
+	Vision    bool   `json:"vision"`
+	Audio     bool   `json:"audio"`
+	ToolCall  bool   `json:"tool_call"`
+	Reasoning bool   `json:"reasoning"`
+	Context   int    `json:"context"`
+	Canonical string `json:"canonical,omitempty"`
 	// Spec 为真表示条目来自厂商无关层，仅供能力参考，不在厂商候选中展示。
-	Spec bool
+	Spec bool `json:"spec,omitempty"`
 }
 
 // Match 是一次能力查询的结果。
 type Match struct {
-	Found  bool
-	Method string // vendor | exact | normalized | canonical
-	Entry  Entry
+	Found  bool   `json:"found"`
+	Method string `json:"method,omitempty"` // vendor | exact | normalized | canonical
+	Entry  Entry  `json:"entry"`
 }
 
 // Catalog 是模型能力索引。
@@ -139,8 +138,16 @@ var (
 
 // Builtin 返回内置快照构建的索引，只在首次调用时解析。
 func Builtin() (*Catalog, error) {
+	if !builtinEmbedded || len(builtin) == 0 {
+		return nil, contract.NewError(contract.CodeCatalogUnavailable, "当前构建未包含内置模型元数据快照", http.StatusServiceUnavailable, false)
+	}
 	builtinOnce.Do(func() { builtinData, builtinErr = Load(builtin) })
 	return builtinData, builtinErr
+}
+
+// BuiltinAvailable 报告当前构建是否内置了模型元数据快照。
+func BuiltinAvailable() bool {
+	return builtinEmbedded && len(builtin) > 0
 }
 
 // Generated 返回快照的生成时间。

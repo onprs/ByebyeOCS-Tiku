@@ -9,129 +9,64 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/onprs/ByebyeOCS-Tiku/contract"
 )
 
-// RequestRecord 保存一次幂等请求的状态与最终响应快照。
-type RequestRecord struct {
-	IdempotencyKey string
-	RequestID      string
-	Fingerprint    string
-	State          string
-	Response       []byte
-	ErrorCode      string
-	CreatedAt      time.Time
-}
+// 事实与存储记录结构体复用统一契约定义，全部带有 snake_case JSON 标签。
+type (
+	RequestRecord      = contract.RequestRecord
+	CacheEntry         = contract.CacheEntry
+	AudioTranscription = contract.AudioTranscription
+	ModelCall          = contract.ModelCall
+	QueryFact          = contract.QueryFact
+	ModelTest          = contract.ModelTest
+)
 
-// CacheEntry 表示一条精确答案缓存事实。
-type CacheEntry struct {
-	ID                   string
-	CacheKey             string
-	OfferingID           string
-	PromptVersion        string
-	NormalizationVersion string
-	Scope                string
-	ScopeKeyHash         string
-	QuestionTitle        string
-	QuestionOptions      string
-	QuestionType         string
-	ImagesDigest         string
-	AudiosDigest         string
-	AudioDigests         []string
-	Answer               string
-	SourceRequestID      string
-	ExpiresAt            time.Time
-	InvalidatedAt        *time.Time
-	InvalidationReason   string
-	InvalidatedBy        string
-	CreatedAt            time.Time
-	MaxAge               time.Duration
-}
-
-// AudioTranscription 表示一条按范围隔离的音频逐字转写缓存事实。
-type AudioTranscription struct {
-	ID              string
-	CacheKey        string
-	Scope           string
-	ScopeKeyHash    string
-	AudioDigest     string
-	ModelID         string
-	PromptVersion   string
-	Transcript      string
-	SourceRequestID string
-	ExpiresAt       time.Time
-	CreatedAt       time.Time
-	MaxAge          time.Duration
-}
-
-// ModelCall 记录一次真实上游模型调用的槽位与用量事实。
-type ModelCall struct {
-	ID            string
-	RequestID     string
-	Slot          string
-	ModelID       string
-	InputTokens   *int64
-	OutputTokens  *int64
-	TotalTokens   *int64
-	UsageComplete bool
-	Status        string
-	LatencyMS     int64
-	ErrorCode     string
-}
-
-// QueryFact 记录一次作答请求的最终汇总事实。
-type QueryFact struct {
-	RequestID      string
-	IdempotencyKey string
-	OfferingID     string
-	Mode           string
-	Scope          string
-	ScopeKeyHash   string
-	Status         string
-	Answer         string
-	CacheHit       bool
-	CacheEntryID   *string
-	CacheCreatedAt *time.Time
-	Usage          []byte
-	LatencyMS      int64
-	CreatedAt      time.Time
-	CompletedAt    time.Time
-}
-
-// ModelTest 记录一次模型连通性或功能性测试结果。
-type ModelTest struct {
-	ID            string
-	ModelID       string
-	Kind          string
-	Status        string
-	ErrorCode     string
-	LatencyMS     int64
-	CostConfirmed bool
-	CreatedAt     time.Time
-}
-
-// Store 抽象作答引擎所需的幂等、精确缓存、音频转写缓存、模型开关与事实持久化接口。
-// 调用方可接入 PostgreSQL 等持久存储，也可使用内置 NewMemoryStore() 在内存中独立运行。
-type Store interface {
+// IdempotencyStore 抽象请求幂等状态机持久化。
+type IdempotencyStore interface {
 	BeginRequest(ctx context.Context, key, requestID, fingerprint string) (created bool, record *RequestRecord, err error)
 	FindRequest(ctx context.Context, key, requestID string) (*RequestRecord, error)
 	CompleteRequest(ctx context.Context, key string, response []byte) error
 	FailRequest(ctx context.Context, key, code string) error
 	MarkUnknown(ctx context.Context, key, code string) error
+}
 
+// AnswerCacheStore 抽象精确答案缓存读写与失效联动。
+type AnswerCacheStore interface {
 	LookupCache(ctx context.Context, key string, now time.Time) (*CacheEntry, error)
 	PutCache(ctx context.Context, entry CacheEntry) (id string, inserted bool, err error)
 	InvalidateCache(ctx context.Context, entryID, cacheKey, reason, actor string) (id string, invalidated bool, err error)
+}
 
+// AudioTranscriptStore 抽象按范围隔离的音频逐字转写缓存。
+type AudioTranscriptStore interface {
 	LookupAudioTranscription(ctx context.Context, key string, now time.Time) (*AudioTranscription, error)
 	PutAudioTranscription(ctx context.Context, item AudioTranscription) error
+}
 
+// ModelToggleStore 抽象运行时模型停用状态覆盖（可选；为空时以 ModelProvider 为单一事实源）。
+type ModelToggleStore interface {
 	ModelDisabled(ctx context.Context, modelID string) (bool, error)
 	SetModelDisabled(ctx context.Context, modelID string, disabled bool) error
 	ModelDisabledMap(ctx context.Context) (map[string]bool, error)
+}
 
+// FactSink 抽象模型调用、查询汇总与测试事实的只写审计汇聚接口（可选）。
+type FactSink interface {
 	RecordModelCall(ctx context.Context, call ModelCall) error
 	RecordQuery(ctx context.Context, fact QueryFact) error
 	RecordModelTest(ctx context.Context, test ModelTest) error
+}
+
+// Store 组合全部持久化子接口，保持对 v0.1.0 完整实现的完全向后兼容。
+// 调用方可按需仅实现部分子接口并通过 Options 分别注入，也可使用内置 NewMemoryStore()。
+type Store interface {
+	IdempotencyStore
+	AnswerCacheStore
+	AudioTranscriptStore
+	ModelToggleStore
+	FactSink
 }
 
 // NewUUID 生成 RFC 4122 v4 随机 UUID。

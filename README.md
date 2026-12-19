@@ -1,27 +1,30 @@
 # ByebyeOCS-Tiku
 
-纯 Go 实现的多协议大模型答题核心库，提供题目规范化、精确答案缓存、多媒体转述/转写槽位、幂等作答编排与服务端权威 token 用量汇总。
+面向网课题目作答的多协议大模型题库核心库与跨语言桥接套件，支持 Go 直接集成，同时提供面向 Python、Node.js/TypeScript、Java、C#、Rust 及移动端（iOS/Android/Flutter/React Native）的标准接入契约与轻量适配层。
 
 ## 功能概览
 
-- **多协议模型调用**：支持 `openai-chat`、`anthropic-messages`、`gemini-generate-content` 与 `ollama-chat` 四种上游协议，内置无 token 连通性探测（`CheckReachability`）与上游模型目录发现（`DiscoverModels`）。
-- **题目规范化与精确缓存**：对题干、选项顺序、图片与音频字节做确定性清洗与 SHA-256 摘要，严格区分 `cache_first` 与 `always_llm`，支持请求级 `CachePolicy`（`Allow`、`TTLDays`）与缓存失效联动。精确缓存命中时 token 消耗为 0，绝不将模糊历史检索充当缓存命中。
-- **多模态与槽位回退**：支持图片（PNG/JPEG/GIF/WebP）与音频（WAV/MP3/OGG/FLAC/M4A/WebM/AAC）魔数校验与解码；当答题模型不支持原生视觉或音频时，自动串联配置的图片转述（`caption`）或音频逐字转写（`transcribe`，含独立转写缓存）槽位并汇总各槽位 token。
-- **权威用量与安全边界**：通过原始响应校验解析 token 统计，上游缺失或数值矛盾时自动标记 `usage_incomplete`；内置私网/回环拦截、重定向禁止、响应体上限与固定安全错误码脱敏。
-- **可插拔存储与热更新**：持久化完全通过 `Store` 接口注入（内置线程安全纯内存实现 `NewMemoryStore`，无数据库驱动依赖）；模型与密钥快照通过 `Registry` 支持运行时原子热替换。
-- **内置模型元数据目录**：随库内置 `models.dev` 精简模型能力快照（`BuiltinCatalog`、`EnrichDiscoveredModels`），用于自动补全上下文窗口与视觉/音频/推理能力标记。
+- **纯标准库多协议模型调用**：支持 `openai-chat`、`anthropic-messages`、`gemini-generate-content` 与 `ollama-chat` 四种上游协议，提供 0-token 连通性检查（`CheckReachability`）与上游模型目录发现（`DiscoverModels`）。
+- **无状态与有状态双模能力**：
+  - **L1 无状态执行内核（`solver`）**：单次调用直接传入模型与多媒体槽位配置，输出规范化结果、精确缓存键、音频转写键、答案与完整槽位用量，外部语言可完全在宿主自有数据库中管理缓存与幂等。
+  - **L2 有状态编排引擎（`Engine`）**：提供开箱即用的幂等重放、精确缓存、音频转写缓存联动失效与调用事实记录，持久化通过可组合接口注入（内置线程安全 `NewMemoryStore`）。
+- **多模态与多载体支持**：支持图片（PNG/JPEG/GIF/WebP）与音频（WAV/MP3/OGG/FLAC/M4A/WebM/AAC）魔数校验、等比缩图与转述/转写槽位回退；支持 `data_url`、纯 `base64`、HTTP `multipart/form-data` 及受控本地沙箱 `file_path`。
+- **分层网络策略与权威用量**：区分 `server_strict`（多租户服务端严格 SSRF 与代理拦截）、`server_local_test`、`client_system`（移动端/个人桌面端遵循系统代理与局域网模型服务）与 `custom_transport`；原始响应逐字段校验 token 统计并在缺失或矛盾时标记 `usage_incomplete`。
+- **多端跨语言接入**：提供统一 JSON-Envelope 调度总线（`bridge`）、极简 C-ABI 原生库（`adapters/cabi`，支持 iOS `XCFramework` / Android `.so` / 桌面共享库）、移动端 `gomobile` 门面（`adapters/mobile`）、WASM 纯计算入口（`adapters/wasm`）与零 UI Sidecar（`cmd/tiku-bridge`，支持 HTTP / Unix Socket / stdio NDJSON）。
+- **语言无关契约与内置模型目录**：随库提供 [spec/v1](spec/v1/)（JSON Schema、OpenAPI 3.1、算法规范与黄金测试向量）以及内置 `models.dev` 精简模型能力快照（支持 `-tags tiku_no_builtin_catalog` 按需裁剪）。
 
 ## 系统要求
 
-- Go `1.26+`
+- Go `1.25+`
+- 构建 C-ABI 原生库时需要对应平台的 C 编译器（如 `gcc`、`clang`、Android NDK 或 Xcode）
 
-## 安装
+## 安装与使用
+
+### 1. Go 直接接入（无状态 `Solver`）
 
 ```bash
 go get github.com/onprs/ByebyeOCS-Tiku
 ```
-
-## 基本用法
 
 ```go
 package main
@@ -29,78 +32,85 @@ package main
 import (
 	"context"
 	"fmt"
-	"time"
 
 	tiku "github.com/onprs/ByebyeOCS-Tiku"
 )
 
-func example(ctx context.Context) error {
-	client, err := tiku.NewClient(tiku.ClientOptions{
-		Timeout: 90 * time.Second,
-	})
+func solveOnce(ctx context.Context) error {
+	s, err := tiku.NewSolver(tiku.SolverOptions{})
 	if err != nil {
 		return err
 	}
-
-	registry := tiku.NewRegistry([]tiku.Model{
-		{
-			ID:              "default-text",
-			DisplayName:     "默认文字模型",
-			Protocol:        tiku.ProtocolOpenAIChat,
-			BaseURL:         "https://models.example.com/v1",
-			Model:           "<上游模型标识>",
-			MaxOutputTokens: 2048,
-		},
-	}, map[string]string{
-		"default-text": "<API_KEY>",
-	})
-
-	engine, err := tiku.NewEngine(tiku.Options{
-		Registry:       registry,
-		Client:         client,
-		Store:          tiku.NewMemoryStore(),
-		DefaultModelID: "default-text",
-	})
-	if err != nil {
-		return err
-	}
-
-	resp, err := engine.Answer(ctx, tiku.Request{
-		RequestID:       "req-000001",
-		ModelOfferingID: "default-text",
-		Mode:            "cache_first",
-		CacheScope:      "user",
-		CacheScopeKey:   "user-scope-000001",
+	resp, err := s.Solve(ctx, tiku.SolveRequest{
+		RequestID:     "req-000001",
+		CacheScope:    "user",
+		CacheScopeKey: "user-scope-000001",
 		Question: tiku.QuestionInput{
 			Title:   "世界卫生组织的英文缩写是？",
 			Options: "A. WHO\nB. WTO",
 			Type:    "single",
 		},
+		Target: tiku.ModelSpec{
+			ID:              "default-text",
+			Protocol:        tiku.ProtocolOpenAIChat,
+			BaseURL:         "https://models.example.com/v1",
+			APIKey:          "<API_KEY>",
+			Model:           "<上游模型标识>",
+			MaxOutputTokens: 2048,
+		},
 		Budget:      tiku.Budget{MaxOutputTokens: 512},
 		CachePolicy: &tiku.CachePolicy{Allow: true, TTLDays: 7},
-	}, "idem-000001")
+	})
 	if err != nil {
 		return err
 	}
-
-	fmt.Println(resp.Answer, resp.Cache.Hit, resp.Usage.Complete)
+	fmt.Println(resp.Answer, resp.Cacheable, resp.Usage.Complete)
 	return nil
 }
 ```
 
-### 核心入口
+有状态场景可继续使用 `tiku.NewRegistry`、`tiku.NewClient` 与 `tiku.NewEngine`（支持传入完整 `Store` 或按需传入 `Idempotency` / `AnswerCache` / `AudioTranscripts` / `ModelToggles` / `Facts` 子接口）。
 
-- `NewEngine`：构造核心作答引擎，提供 `Answer`、`Legacy`、`TestModel`、`DiscoverModels`、`CheckReachability`、`InvalidateCache`、`RequestStatus`、`Models` 与 `SetModelDisabled`。
-- `NewClient`：构造受安全边界约束的多协议上游模型客户端。
-- `NewRegistry`：管理运行时模型列表、密钥与默认/图片/音频槽位映射，支持原子 `ReplaceWithDefaultSlots`。
-- `Store` / `NewMemoryStore`：定义幂等、精确缓存、音频转写缓存与调用事实持久化契约，并提供内置纯内存实现。
-- `PrepareQuestionWithMedia` / `CacheKeyWithMedia` / `ExtractSubmissionAnswer`：提供题目与媒体规范化、精确缓存键与答案提取函数。
-- `BuiltinCatalog` / `EnrichDiscoveredModels`：查询内置模型能力元数据目录。
-- `github.com/onprs/ByebyeOCS-Tiku/tikutest`：提供本地自签名 TLS 模拟上游夹具，便于隔离集成测试。
+### 2. 非 Go 服务端与桌面端接入（`tiku-bridge`）
+
+构建轻量无 UI 桥接程序：
+
+```bash
+go build -o tiku-bridge ./cmd/tiku-bridge
+```
+
+- **HTTP / Unix Socket Sidecar 模式**（接口定义见 [spec/v1/openapi.yaml](spec/v1/openapi.yaml)）：
+  ```bash
+  TIKU_TOKEN="<服务令牌>" ./tiku-bridge serve --listen 127.0.0.1:18093 --token-env TIKU_TOKEN
+  ```
+  或监听本地套接字：
+  ```bash
+  ./tiku-bridge serve --listen unix:///tmp/tiku-bridge.sock
+  ```
+- **stdio NDJSON 子进程模式**（适合 Python / Node.js / Electron / Tauri 拉起）：
+  ```bash
+  ./tiku-bridge stdio --network-policy client_system
+  ```
+  向标准输入逐行发送 JSON-Envelope（如 `{"api_version":"v1","call_id":"c1","method":"meta.info"}`），从标准输出逐行读取响应；耗时调用可随时发送 `{"method":"bridge.cancel","payload":{"call_id":"c1"}}` 取消。
+
+### 3. 移动端与进程内 FFI 接入
+
+- **C-ABI 原生库**（适用 iOS Swift、Android Kotlin/JNI、Flutter `dart:ffi`、React Native、Python `ctypes`、Node.js `koffi`、Rust、C#）：头文件位于 [adapters/cabi/include/tiku.h](adapters/cabi/include/tiku.h)，仅导出 `tiku_abi_version`、`tiku_runtime_new`、`tiku_runtime_free`、`tiku_invoke`、`tiku_cancel`、`tiku_bytes_free` 六个函数。
+- **移动端 `gomobile` 门面**：包路径 `github.com/onprs/ByebyeOCS-Tiku/adapters/mobile`，默认启用 `client_system` 网络策略，提供 `NewRuntime`、`Invoke`、`Cancel` 与 `Close`。
+- **WASM 纯计算入口**：包路径 `github.com/onprs/ByebyeOCS-Tiku/adapters/wasm`，暴露无网络依赖的题目规范化、缓存键计算、答案提取与目录查询能力。
+
+跨平台原生构建与打包命令请参阅 [docs/development/cross-language-build.md](docs/development/cross-language-build.md)。
+
+### 4. 语言无关契约与测试向量
+
+- [spec/v1/algorithms.md](spec/v1/algorithms.md)：规范化、媒体摘要、精确缓存键、答案提取与调度信封规范
+- [spec/v1/schema/](spec/v1/schema/)：错误、信封与无状态求解 JSON Schema
+- [spec/v1/openapi.yaml](spec/v1/openapi.yaml)：HTTP Sidecar OpenAPI 3.1 契约
+- [spec/v1/vectors/conformance_v1.json](spec/v1/vectors/conformance_v1.json)：跨语言一致性黄金测试向量
 
 ## 维护工具（仅限仓库维护环境）
 
-常规作为 Go 模块导入时无需运行以下工具。需要更新随库内置的 `models.dev` 模型能力元数据快照时，请参阅 [docs/development/catalog-snapshot.md](docs/development/catalog-snapshot.md)。
+更新随库内置的 `models.dev` 模型能力元数据快照时，请参阅 [docs/development/catalog-snapshot.md](docs/development/catalog-snapshot.md)。
 
 ## 许可证
 

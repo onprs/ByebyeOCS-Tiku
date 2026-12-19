@@ -1,0 +1,282 @@
+{
+  "spec_version": "v1",
+  "canonical_text_cases": [
+    {
+      "input": "<p>世界卫生组织&nbsp;的英文缩写是？</p>",
+      "expected": "世界卫生组织 的英文缩写是？"
+    },
+    {
+      "input": " <div>A&amp;B</div>\n\t  C ",
+      "expected": "A&B C"
+    }
+  ],
+  "canonical_options_cases": [
+    {
+      "input": "A. WHO \r\nB. WTO\r\n",
+      "expected": "A. WHO\nB. WTO"
+    }
+  ],
+  "answer_extract_cases": [
+    {
+      "content": "<answer>WHO</answer>",
+      "reasoning": "",
+      "type": "single",
+      "legacy": false,
+      "expected": "WHO"
+    },
+    {
+      "content": "<answer>c</answer>",
+      "reasoning": "",
+      "type": "single",
+      "legacy": false,
+      "expected": "C"
+    },
+    {
+      "content": "<answer>A 和 B</answer>",
+      "reasoning": "",
+      "type": "single",
+      "legacy": true,
+      "expected": "A"
+    },
+    {
+      "content": "<answer>a,c</answer>",
+      "reasoning": "",
+      "type": "multiple",
+      "legacy": false,
+      "expected": "A#C"
+    },
+    {
+      "content": "<answer>true</answer>",
+      "reasoning": "",
+      "type": "judgement",
+      "legacy": false,
+      "expected": "true"
+    }
+  ],
+  "cache_key_v2_cases": [
+    {
+      "name": "text_only_v2",
+      "input": {
+        "question": {
+          "title": "<p>世界卫生组织&nbsp;的英文缩写是？</p>",
+          "options": "A. WHO \r\nB. WTO\r\n",
+          "type": "single"
+        },
+        "target": {
+          "id": "default-text",
+          "display_name": "显示名不影响缓存键",
+          "protocol": "openai-chat",
+          "vendor": "openai",
+          "base_url": "https://models.example.com/v1",
+          "api_key": "sk-vector",
+          "model": "gpt-4o",
+          "max_output_tokens": 1024
+        },
+        "cache_scope": "user",
+        "cache_scope_key": "user-scope-vector-001",
+        "budget": { "max_output_tokens": 256 },
+        "cache_policy": { "allow": true, "ttl_days": 7 },
+        "cache_key_mode": "v2"
+      },
+      "expected": {
+        "scope_key_hash": "b34f9bfbb524bf750c2133ca4676f13b5ad8c15bf8eb8932fb9b1269abd830ce",
+        "images_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "audios_digest": "",
+        "config_digest": "b6ca491a14f745e78c8a047cd46ed9ef1e8c99a0c9b0ae68f9176ad138c46048",
+        "base_cache_key": "c0ac8faa4e386580d83c74a6e16925a1f4a5e66437c1199f18bb8afa107d1803",
+        "exact_cache_key": "fcb394187c78ffb6ae90fda4e2597c560da6c11e7e566482b39389a3ce8e2aca",
+        "audio_transcription_keys": []
+      }
+    },
+    {
+      "name": "audio_fallback_v2",
+      "input": {
+        "question": {
+          "title": "<p>世界卫生组织&nbsp;的英文缩写是？</p>",
+          "options": "A. WHO \r\nB. WTO\r\n",
+          "type": "single",
+          "audios": [
+            "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA="
+          ]
+        },
+        "target": {
+          "id": "default-text",
+          "protocol": "openai-chat",
+          "vendor": "openai",
+          "base_url": "https://models.example.com/v1",
+          "api_key": "sk-vector",
+          "model": "gpt-4o",
+          "max_output_tokens": 1024
+        },
+        "audio_slot": {
+          "id": "audio-slot",
+          "protocol": "openai-chat",
+          "vendor": "openai",
+          "base_url": "https://models.example.com/v1",
+          "api_key": "sk-audio",
+          "model": "gpt-4o-audio",
+          "audio": true,
+          "max_output_tokens": 2048
+        },
+        "cache_scope": "user",
+        "cache_scope_key": "user-scope-vector-001",
+        "budget": { "max_output_tokens": 256 },
+        "cache_policy": { "allow": true, "ttl_days": 7 },
+        "cache_key_mode": "v2"
+      },
+      "expected": {
+        "scope_key_hash": "b34f9bfbb524bf750c2133ca4676f13b5ad8c15bf8eb8932fb9b1269abd830ce",
+        "images_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "audios_digest": "454e3f2a6254405a5686c2b61cf15f5e65cdb7372071acd73c0b99ecf9f1f787",
+        "config_digest": "ecdb2d748bfed77cd9d91e259fe538b2a9af38a2dda3c2c4b6ece2dd49d6292e",
+        "base_cache_key": "5ef7214223e3692e83e276808885bc30fc9a6f85df3fa1a292aeb9ba272cc815",
+        "exact_cache_key": "4fe697e8bd0b2c2049470519e3340632f9ff422fe7b5e94b019a5d302f1c8705",
+        "audio_transcription_keys": [
+          {
+            "index": 1,
+            "audio_digest": "4f8734c5e13ac599e168cf247a51c1dd0758537ce00bf16d7fed1a3d14d07041",
+            "cache_key": "0a4884eb8c3e52540484e82cf2ea67df077926d9e16223ab48059009ff29f0ca"
+          }
+        ]
+      }
+    },
+    {
+      "name": "image_and_audio_fallback_v2",
+      "input": {
+        "question": {
+          "title": "看图听音题",
+          "options": "A. 一\nB. 二",
+          "type": "single",
+          "images": [
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+          ],
+          "audios": [
+            "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA="
+          ]
+        },
+        "target": {
+          "id": "default-text",
+          "protocol": "openai-chat",
+          "vendor": "openai",
+          "base_url": "https://models.example.com/v1",
+          "api_key": "sk-vector",
+          "model": "gpt-4o",
+          "max_output_tokens": 1024
+        },
+        "caption_slot": {
+          "id": "caption-slot",
+          "protocol": "openai-chat",
+          "vendor": "openai",
+          "base_url": "https://models.example.com/v1",
+          "api_key": "sk-cap",
+          "model": "gpt-4o-vision",
+          "vision": true,
+          "max_output_tokens": 512
+        },
+        "audio_slot": {
+          "id": "audio-slot",
+          "protocol": "openai-chat",
+          "vendor": "openai",
+          "base_url": "https://models.example.com/v1",
+          "api_key": "sk-aud",
+          "model": "gpt-4o-audio",
+          "audio": true,
+          "max_output_tokens": 2048
+        },
+        "cache_scope": "user",
+        "cache_scope_key": "user-scope-vector-001",
+        "budget": { "max_output_tokens": 256 },
+        "cache_policy": { "allow": true, "ttl_days": 7 },
+        "cache_key_mode": "v2"
+      },
+      "expected": {
+        "scope_key_hash": "b34f9bfbb524bf750c2133ca4676f13b5ad8c15bf8eb8932fb9b1269abd830ce",
+        "images_digest": "1a34bc4554f83d1a4072800767fbd36d71e280fc8f6ce61665c1ab3d1e9ee6fe",
+        "audios_digest": "454e3f2a6254405a5686c2b61cf15f5e65cdb7372071acd73c0b99ecf9f1f787",
+        "config_digest": "6b6db65b2c5f9faec4a2b7dd870819dc172a242aa6070d6b431d302c5e346ce9",
+        "base_cache_key": "33a3c387bd7622d5c20dffbb83b5c4f9ff678865f6e2704c3d1b6059eb60e83f",
+        "exact_cache_key": "e05da97202082e69f83ae62cf89d2afaabfe49634c2b4f7c0c6368b169fd334d",
+        "audio_transcription_keys": [
+          {
+            "index": 1,
+            "audio_digest": "4f8734c5e13ac599e168cf247a51c1dd0758537ce00bf16d7fed1a3d14d07041",
+            "cache_key": "a0b77cca02759c7adc9ee157252b6327348dbd662320e030977fa31e5330962a"
+          }
+        ]
+      }
+    }
+  ],
+  "cache_key_v1_compat_cases": [
+    {
+      "name": "text_only_v1_compat",
+      "input": {
+        "question": {
+          "title": "世界卫生组织的英文缩写是？",
+          "options": "A. WHO\nB. WTO",
+          "type": "single"
+        },
+        "target": {
+          "id": "default-text",
+          "protocol": "openai-chat",
+          "vendor": "openai",
+          "base_url": "https://models.example.com/v1",
+          "api_key": "sk-vector",
+          "model": "gpt-4o",
+          "max_output_tokens": 1024
+        },
+        "cache_scope": "user",
+        "cache_scope_key": "user-scope-vector-001",
+        "budget": { "max_output_tokens": 256 },
+        "cache_policy": { "allow": true, "ttl_days": 7 },
+        "cache_key_mode": "v1"
+      },
+      "expected": {
+        "config_digest": "2ddbce4aa9990fc79b40c72d175fb478447dbf58214fae064b2d3665d2a04549",
+        "base_cache_key": "5ba634e036f9564db5ee36dba5865748379ffa13416b5fda8d273ea89ca8f4aa",
+        "exact_cache_key": "13d31ab40cc966b354096ebe890da24196a7523b855c0b295b6e00adc4e54466"
+      }
+    }
+  ],
+  "request_fingerprint_cases": [
+    {
+      "name": "text_request_v2",
+      "mode": "v2",
+      "idempotency_key": "idem-vec-001",
+      "request": {
+        "request_id": "req-vec-001",
+        "model_offering_id": "default-text",
+        "mode": "cache_first",
+        "cache_scope": "user",
+        "cache_scope_key": "user-scope-vector-001",
+        "question": {
+          "title": "世界卫生组织的英文缩写是？",
+          "options": "A. WHO\nB. WTO",
+          "type": "single"
+        },
+        "budget": { "max_output_tokens": 256 },
+        "cache_policy": { "allow": true, "ttl_days": 7 }
+      },
+      "expected": "430f18bd6a27db1148f4852d8b7b1bec847e07fbf4b4f42f5513cacf8b2e32fc"
+    },
+    {
+      "name": "text_request_v1_compat_with_v0_1_0",
+      "mode": "v1",
+      "idempotency_key": "idem-vec-001",
+      "request": {
+        "request_id": "req-vec-001",
+        "model_offering_id": "default-text",
+        "mode": "cache_first",
+        "cache_scope": "user",
+        "cache_scope_key": "user-scope-vector-001",
+        "question": {
+          "title": "世界卫生组织的英文缩写是？",
+          "options": "A. WHO\nB. WTO",
+          "type": "single"
+        },
+        "budget": { "max_output_tokens": 256 },
+        "cache_policy": { "allow": true, "ttl_days": 7 }
+      },
+      "expected": "ed8292a2b6e1e34993af47400f02703d584256cda626202d70ab14f859cfbb1d"
+    }
+  ]
+}

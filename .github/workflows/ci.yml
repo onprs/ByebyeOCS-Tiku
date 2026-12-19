@@ -32,13 +32,29 @@ jobs:
         run: |
           go mod verify
           go mod tidy -diff
+          (cd adapters/mobile && go mod verify && go mod tidy -diff)
       - name: 静态检查
-        run: go vet ./...
-      - name: 单元测试（Linux 含竞态检测）
+        run: |
+          go vet ./...
+          (cd adapters/mobile && go vet ./...)
+      - name: 单元测试（Linux 含竞态检测与 C-ABI）
         if: runner.os == 'Linux'
-        run: go test -race ./...
+        run: |
+          go test -race ./...
+          (cd adapters/mobile && go test -race ./...)
       - name: 单元测试（Windows）
         if: runner.os == 'Windows'
-        run: go test ./...
-      - name: 构建维护工具
-        run: go build -o "${{ runner.temp }}/" ./tools/...
+        run: |
+          go test ./...
+          (cd adapters/mobile && go test ./...)
+      - name: 裁剪目录标签构建检查
+        run: go build -tags tiku_no_builtin_catalog ./...
+      - name: WASM 交叉构建检查
+        if: runner.os == 'Linux'
+        run: |
+          GOOS=wasip1 GOARCH=wasm go build -o "${{ runner.temp }}/tiku.wasip1.wasm" ./adapters/wasm
+          GOOS=js GOARCH=wasm go build -o "${{ runner.temp }}/tiku.js.wasm" ./adapters/wasm
+      - name: 构建桥接与维护工具
+        run: |
+          go build -o "${{ runner.temp }}/" ./cmd/...
+          go build -o "${{ runner.temp }}/" ./tools/...

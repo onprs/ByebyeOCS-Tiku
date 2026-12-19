@@ -1,0 +1,274 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/onprs/ByebyeOCS-Tiku/spec/v1/schema/solver.schema.json",
+  "title": "TikuSolver",
+  "description": "ByebyeOCS-Tiku L1 无状态执行内核完整输入与输出契约",
+  "$defs": {
+    "MediaInput": {
+      "oneOf": [
+        { "type": "string", "pattern": "^data:" },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["data_url", "base64", "file_path"] },
+            "data": { "type": "string" },
+            "mime": { "type": "string" },
+            "path": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "QuestionInput": {
+      "type": "object",
+      "required": ["title"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "options": { "type": "string" },
+        "type": { "type": "string", "enum": ["single", "multiple", "judgement", "completion", "shortanswer", ""] },
+        "images": { "type": "array", "items": { "type": "string" } },
+        "audios": { "type": "array", "items": { "type": "string" } },
+        "image_inputs": { "type": "array", "items": { "$ref": "#/$defs/MediaInput" } },
+        "audio_inputs": { "type": "array", "items": { "$ref": "#/$defs/MediaInput" } }
+      }
+    },
+    "Budget": {
+      "type": "object",
+      "properties": {
+        "max_output_tokens": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "CachePolicy": {
+      "type": "object",
+      "required": ["allow", "ttl_days"],
+      "properties": {
+        "allow": { "type": "boolean" },
+        "ttl_days": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "ModelSpec": {
+      "type": "object",
+      "required": ["base_url", "model"],
+      "properties": {
+        "id": { "type": "string" },
+        "display_name": { "type": "string" },
+        "protocol": { "type": "string", "enum": ["openai-chat", "anthropic-messages", "gemini-generate-content", "ollama-chat", ""] },
+        "vendor": { "type": "string" },
+        "base_url": { "type": "string", "minLength": 1 },
+        "api_key": { "type": "string" },
+        "model": { "type": "string", "minLength": 1 },
+        "vision": { "type": "boolean" },
+        "audio": { "type": "boolean" },
+        "tool_call": { "type": "boolean" },
+        "reasoning": { "type": "boolean" },
+        "reasoning_effort": { "type": "string" },
+        "context": { "type": "integer", "minimum": 0 },
+        "disabled": { "type": "boolean" },
+        "max_output_tokens": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "EndpointSpec": {
+      "type": "object",
+      "required": ["protocol", "base_url"],
+      "properties": {
+        "protocol": { "type": "string", "enum": ["openai-chat", "anthropic-messages", "gemini-generate-content", "ollama-chat"] },
+        "base_url": { "type": "string", "minLength": 1 },
+        "api_key": { "type": "string" },
+        "vendor": { "type": "string" }
+      }
+    },
+    "PreparedImage": {
+      "type": "object",
+      "required": ["index", "mime", "width", "height", "digest", "original_size"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 1 },
+        "mime": { "type": "string" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "original_size": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "PreparedAudio": {
+      "type": "object",
+      "required": ["index", "mime", "format", "digest", "original_size"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 1 },
+        "mime": { "type": "string" },
+        "format": { "type": "string" },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "original_size": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "PreparedQuestion": {
+      "type": "object",
+      "required": ["type", "title_text", "canonical_options", "images_digest", "audios_digest", "audio_digests", "images", "audios"],
+      "properties": {
+        "type": { "type": "string" },
+        "title_text": { "type": "string" },
+        "canonical_options": { "type": "string" },
+        "images_digest": { "type": "string" },
+        "audios_digest": { "type": "string" },
+        "audio_digests": { "type": "array", "items": { "type": "string" } },
+        "images": { "type": "array", "items": { "$ref": "#/$defs/PreparedImage" } },
+        "audios": { "type": "array", "items": { "$ref": "#/$defs/PreparedAudio" } }
+      }
+    },
+    "CacheKeyInput": {
+      "type": "object",
+      "required": ["question", "target"],
+      "properties": {
+        "question": { "$ref": "#/$defs/QuestionInput" },
+        "target": { "$ref": "#/$defs/ModelSpec" },
+        "caption_slot": { "$ref": "#/$defs/ModelSpec" },
+        "audio_slot": { "$ref": "#/$defs/ModelSpec" },
+        "cache_scope": { "type": "string", "enum": ["user", "shared", ""] },
+        "cache_scope_key": { "type": "string" },
+        "budget": { "$ref": "#/$defs/Budget" },
+        "cache_policy": { "$ref": "#/$defs/CachePolicy" },
+        "prompt_version": { "type": "string" },
+        "normalization_version": { "type": "string" },
+        "cache_key_mode": { "type": "string", "enum": ["v2", "v1", ""] }
+      }
+    },
+    "AudioTranscriptionKey": {
+      "type": "object",
+      "required": ["index", "audio_digest", "cache_key"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 1 },
+        "audio_digest": { "type": "string" },
+        "cache_key": { "type": "string" }
+      }
+    },
+    "CacheKeys": {
+      "type": "object",
+      "required": [
+        "normalization_version",
+        "prompt_version",
+        "cache_key_mode",
+        "scope",
+        "scope_key_hash",
+        "effective_max_output_tokens",
+        "config_digest",
+        "base_cache_key",
+        "exact_cache_key",
+        "audio_transcription_keys",
+        "prepared"
+      ],
+      "properties": {
+        "normalization_version": { "type": "string" },
+        "prompt_version": { "type": "string" },
+        "cache_key_mode": { "type": "string", "enum": ["v2", "v1"] },
+        "scope": { "type": "string", "enum": ["user", "shared"] },
+        "scope_key_hash": { "type": "string" },
+        "effective_max_output_tokens": { "type": "integer", "minimum": 0 },
+        "config_digest": { "type": "string" },
+        "base_cache_key": { "type": "string" },
+        "exact_cache_key": { "type": "string" },
+        "audio_transcription_keys": { "type": "array", "items": { "$ref": "#/$defs/AudioTranscriptionKey" } },
+        "prepared": { "$ref": "#/$defs/PreparedQuestion" }
+      }
+    },
+    "SolveRequest": {
+      "type": "object",
+      "required": ["question", "target"],
+      "properties": {
+        "request_id": { "type": "string" },
+        "question": { "$ref": "#/$defs/QuestionInput" },
+        "target": { "$ref": "#/$defs/ModelSpec" },
+        "caption_slot": { "$ref": "#/$defs/ModelSpec" },
+        "audio_slot": { "$ref": "#/$defs/ModelSpec" },
+        "budget": { "$ref": "#/$defs/Budget" },
+        "cache_scope": { "type": "string", "enum": ["user", "shared", ""] },
+        "cache_scope_key": { "type": "string" },
+        "cache_policy": { "$ref": "#/$defs/CachePolicy" },
+        "cache_key_mode": { "type": "string", "enum": ["v2", "v1", ""] },
+        "precomputed_transcripts": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "CapabilityProfile": {
+      "type": "object",
+      "required": ["vision", "audio", "tool_call", "reasoning", "context"],
+      "properties": {
+        "vision": { "type": "boolean" },
+        "audio": { "type": "boolean" },
+        "tool_call": { "type": "boolean" },
+        "reasoning": { "type": "boolean" },
+        "context": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ModelInfo": {
+      "type": "object",
+      "required": ["offering_id", "display_name", "capabilities", "profile"],
+      "properties": {
+        "offering_id": { "type": "string" },
+        "display_name": { "type": "string" },
+        "capabilities": { "type": "array", "items": { "type": "string" } },
+        "profile": { "$ref": "#/$defs/CapabilityProfile" }
+      }
+    },
+    "Call": {
+      "type": "object",
+      "required": ["slot", "usage_complete", "status", "latency_ms"],
+      "properties": {
+        "slot": { "type": "string", "enum": ["caption", "transcribe", "answer"] },
+        "model_id": { "type": "string" },
+        "input_tokens": { "type": ["integer", "null"] },
+        "output_tokens": { "type": ["integer", "null"] },
+        "total_tokens": { "type": ["integer", "null"] },
+        "cache_read_tokens": { "type": ["integer", "null"] },
+        "cache_write_tokens": { "type": ["integer", "null"] },
+        "usage_complete": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["ok", "error"] },
+        "latency_ms": { "type": "integer", "minimum": 0 },
+        "error_code": { "type": "string" }
+      }
+    },
+    "Usage": {
+      "type": "object",
+      "required": ["complete", "calls"],
+      "properties": {
+        "input_tokens": { "type": ["integer", "null"] },
+        "output_tokens": { "type": ["integer", "null"] },
+        "total_tokens": { "type": ["integer", "null"] },
+        "cache_read_tokens": { "type": ["integer", "null"] },
+        "cache_write_tokens": { "type": ["integer", "null"] },
+        "complete": { "type": "boolean" },
+        "calls": { "type": "array", "items": { "$ref": "#/$defs/Call" } }
+      }
+    },
+    "TranscriptResult": {
+      "type": "object",
+      "required": ["index", "audio_digest", "model_id", "prompt_version", "transcript", "cacheable"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 1 },
+        "audio_digest": { "type": "string" },
+        "cache_key": { "type": "string" },
+        "model_id": { "type": "string" },
+        "prompt_version": { "type": "string" },
+        "transcript": { "type": "string" },
+        "cacheable": { "type": "boolean" }
+      }
+    },
+    "SolveResponse": {
+      "type": "object",
+      "required": ["status", "question", "model", "usage", "cacheable", "new_transcripts", "latency_ms"],
+      "properties": {
+        "request_id": { "type": "string" },
+        "status": { "type": "string", "enum": ["answered", "usage_incomplete", "error"] },
+        "question": { "type": "string" },
+        "answer": { "type": "string" },
+        "model": { "$ref": "#/$defs/ModelInfo" },
+        "usage": { "$ref": "#/$defs/Usage" },
+        "cacheable": { "type": "boolean" },
+        "cache_keys": { "$ref": "#/$defs/CacheKeys" },
+        "new_transcripts": { "type": "array", "items": { "$ref": "#/$defs/TranscriptResult" } },
+        "latency_ms": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

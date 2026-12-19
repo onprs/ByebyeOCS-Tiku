@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/onprs/ByebyeOCS-Tiku/internal/engine"
+	"github.com/onprs/ByebyeOCS-Tiku/contract"
 )
 
 const discoveryTestKey = "discovery-test-secret"
@@ -40,7 +40,7 @@ func TestDiscoverModelsProtocolEndpointsAndAuthentication(t *testing.T) {
 		body     string
 	}{
 		{
-			name: "openai", protocol: engine.ProtocolOpenAIChat, path: "/v1/models",
+			name: "openai", protocol: contract.ProtocolOpenAIChat, path: "/v1/models",
 			check: func(t *testing.T, r *http.Request) {
 				t.Helper()
 				if r.Header.Get("Authorization") != "Bearer "+discoveryTestKey || r.URL.Query().Get("limit") != "100" {
@@ -49,7 +49,7 @@ func TestDiscoverModelsProtocolEndpointsAndAuthentication(t *testing.T) {
 			}, body: `{"data":[{"id":"chat-model","owned_by":"vendor"}]}`,
 		},
 		{
-			name: "anthropic", protocol: engine.ProtocolAnthropicMessages, path: "/v1/models",
+			name: "anthropic", protocol: contract.ProtocolAnthropicMessages, path: "/v1/models",
 			check: func(t *testing.T, r *http.Request) {
 				t.Helper()
 				if r.Header.Get("x-api-key") != discoveryTestKey || r.Header.Get("anthropic-version") != "2023-06-01" {
@@ -58,7 +58,7 @@ func TestDiscoverModelsProtocolEndpointsAndAuthentication(t *testing.T) {
 			}, body: `{"data":[{"id":"claude-model","display_name":"Claude Model"}],"has_more":false}`,
 		},
 		{
-			name: "gemini", protocol: engine.ProtocolGeminiGenerate, path: "/v1beta/models",
+			name: "gemini", protocol: contract.ProtocolGeminiGenerate, path: "/v1beta/models",
 			check: func(t *testing.T, r *http.Request) {
 				t.Helper()
 				if r.Header.Get("x-goog-api-key") != discoveryTestKey {
@@ -67,7 +67,7 @@ func TestDiscoverModelsProtocolEndpointsAndAuthentication(t *testing.T) {
 			}, body: `{"models":[{"name":"models/gemini-model","displayName":"Gemini Model","supportedGenerationMethods":["generateContent"]}]}`,
 		},
 		{
-			name: "ollama", protocol: engine.ProtocolOllamaChat, path: "/api/tags",
+			name: "ollama", protocol: contract.ProtocolOllamaChat, path: "/api/tags",
 			check: func(t *testing.T, r *http.Request) {
 				t.Helper()
 				if r.Header.Get("Authorization") != "Bearer "+discoveryTestKey {
@@ -87,7 +87,7 @@ func TestDiscoverModelsProtocolEndpointsAndAuthentication(t *testing.T) {
 			}))
 			defer server.Close()
 			baseURL := server.URL
-			if tt.protocol == engine.ProtocolOpenAIChat {
+			if tt.protocol == contract.ProtocolOpenAIChat {
 				baseURL += "/v1"
 			}
 			items, err := discoveryClient(t).DiscoverModels(context.Background(), tt.protocol, baseURL, discoveryTestKey)
@@ -150,15 +150,15 @@ func TestDiscoverModelsPaginationAndChatCapabilityFilter(t *testing.T) {
 	defer server.Close()
 	client := discoveryClient(t)
 
-	openAI, err := client.DiscoverModels(context.Background(), engine.ProtocolOpenAIChat, server.URL+"/openai/v1", discoveryTestKey)
+	openAI, err := client.DiscoverModels(context.Background(), contract.ProtocolOpenAIChat, server.URL+"/openai/v1", discoveryTestKey)
 	if err != nil || len(openAI) != 2 || openAI[0].ID != "a-model" || openAICalls != 2 {
 		t.Fatalf("OpenAI 分页或排序错误: items=%+v calls=%d err=%v", openAI, openAICalls, err)
 	}
-	anthropic, err := client.DiscoverModels(context.Background(), engine.ProtocolAnthropicMessages, server.URL+"/anthropic", discoveryTestKey)
+	anthropic, err := client.DiscoverModels(context.Background(), contract.ProtocolAnthropicMessages, server.URL+"/anthropic", discoveryTestKey)
 	if err != nil || len(anthropic) != 2 || anthropicCalls != 2 {
 		t.Fatalf("Anthropic 分页错误: items=%+v calls=%d err=%v", anthropic, anthropicCalls, err)
 	}
-	gemini, err := client.DiscoverModels(context.Background(), engine.ProtocolGeminiGenerate, server.URL+"/gemini", discoveryTestKey)
+	gemini, err := client.DiscoverModels(context.Background(), contract.ProtocolGeminiGenerate, server.URL+"/gemini", discoveryTestKey)
 	if err != nil || len(gemini) != 2 || gemini[0].ID != "gemini-chat" || gemini[1].ID != "gemini-next" || geminiCalls != 2 {
 		t.Fatalf("Gemini 分页或能力过滤错误: items=%+v calls=%d err=%v", gemini, geminiCalls, err)
 	}
@@ -186,7 +186,7 @@ func TestDiscoverModelsErrorMappingAndResponseLimit(t *testing.T) {
 				_, _ = w.Write([]byte(tt.body))
 			}))
 			defer server.Close()
-			_, err := discoveryClient(t).DiscoverModels(context.Background(), engine.ProtocolOpenAIChat, server.URL, discoveryTestKey)
+			_, err := discoveryClient(t).DiscoverModels(context.Background(), contract.ProtocolOpenAIChat, server.URL, discoveryTestKey)
 			var mapped *Error
 			if !errors.As(err, &mapped) || mapped.Code != tt.wantCode || calls != tt.wantCalls {
 				t.Fatalf("错误分类或请求次数不正确: err=%v calls=%d", err, calls)
@@ -205,7 +205,7 @@ func TestDiscoverModelsStopsRepeatedPaginationAndRejectsRedirects(t *testing.T) 
 		writeDiscoveryJSON(w, map[string]any{"data": []any{}, "has_more": true, "last_id": "same-cursor"})
 	}))
 	defer server.Close()
-	_, err := discoveryClient(t).DiscoverModels(context.Background(), engine.ProtocolOpenAIChat, server.URL, "")
+	_, err := discoveryClient(t).DiscoverModels(context.Background(), contract.ProtocolOpenAIChat, server.URL, "")
 	var mapped *Error
 	if !errors.As(err, &mapped) || mapped.Code != "model_unavailable" || calls != 2 {
 		t.Fatalf("重复分页未及时终止: calls=%d err=%v", calls, err)
@@ -218,7 +218,7 @@ func TestDiscoverModelsStopsRepeatedPaginationAndRejectsRedirects(t *testing.T) 
 		http.Redirect(w, r, redirectTarget.URL+"/v1/models", http.StatusFound)
 	}))
 	defer redirector.Close()
-	_, err = discoveryClient(t).DiscoverModels(context.Background(), engine.ProtocolOpenAIChat, redirector.URL, "")
+	_, err = discoveryClient(t).DiscoverModels(context.Background(), contract.ProtocolOpenAIChat, redirector.URL, "")
 	if !errors.As(err, &mapped) || mapped.Code != "model_unavailable" || calls != 0 {
 		t.Fatalf("模型发现跟随了重定向: calls=%d err=%v", calls, err)
 	}
@@ -232,7 +232,7 @@ func TestDiscoverModelsFiltersMetadataThatContainsCredential(t *testing.T) {
 		}})
 	}))
 	defer server.Close()
-	items, err := discoveryClient(t).DiscoverModels(context.Background(), engine.ProtocolOpenAIChat, server.URL, discoveryTestKey)
+	items, err := discoveryClient(t).DiscoverModels(context.Background(), contract.ProtocolOpenAIChat, server.URL, discoveryTestKey)
 	if err != nil || len(items) != 1 || items[0].ID != "safe-model" {
 		t.Fatalf("包含密钥的目录条目未被过滤: items=%+v err=%v", items, err)
 	}

@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/onprs/ByebyeOCS-Tiku/spec/v1/schema/store.schema.json",
+  "title": "TikuStoreFacts",
+  "description": "ByebyeOCS-Tiku 幂等、精确缓存、音频转写与审计事实记录跨语言 JSON 契约",
+  "$defs": {
+    "RequestRecord": {
+      "type": "object",
+      "required": ["idempotency_key", "request_id", "fingerprint", "state", "created_at"],
+      "properties": {
+        "idempotency_key": { "type": "string" },
+        "request_id": { "type": "string" },
+        "fingerprint": { "type": "string" },
+        "state": { "type": "string", "enum": ["pending", "completed", "failed", "unknown", "expired"] },
+        "response": {},
+        "error_code": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "CacheEntry": {
+      "type": "object",
+      "required": ["id", "cache_key", "offering_id", "prompt_version", "normalization_version", "scope", "scope_key_hash", "question_title", "question_type", "answer", "expires_at", "created_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "cache_key": { "type": "string" },
+        "offering_id": { "type": "string" },
+        "prompt_version": { "type": "string" },
+        "normalization_version": { "type": "string" },
+        "scope": { "type": "string", "enum": ["user", "shared"] },
+        "scope_key_hash": { "type": "string" },
+        "question_title": { "type": "string" },
+        "question_options": { "type": "string" },
+        "question_type": { "type": "string" },
+        "images_digest": { "type": "string" },
+        "audios_digest": { "type": "string" },
+        "audio_digests": { "type": "array", "items": { "type": "string" } },
+        "answer": { "type": "string" },
+        "source_request_id": { "type": "string" },
+        "expires_at": { "type": "string", "format": "date-time" },
+        "invalidated_at": { "type": ["string", "null"], "format": "date-time" },
+        "invalidation_reason": { "type": "string" },
+        "invalidated_by": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "max_age_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "AudioTranscription": {
+      "type": "object",
+      "required": ["id", "cache_key", "scope", "scope_key_hash", "audio_digest", "model_id", "prompt_version", "transcript", "expires_at", "created_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "cache_key": { "type": "string" },
+        "scope": { "type": "string", "enum": ["user", "shared"] },
+        "scope_key_hash": { "type": "string" },
+        "audio_digest": { "type": "string" },
+        "model_id": { "type": "string" },
+        "prompt_version": { "type": "string" },
+        "transcript": { "type": "string" },
+        "source_request_id": { "type": "string" },
+        "expires_at": { "type": "string", "format": "date-time" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "max_age_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ModelCall": {
+      "type": "object",
+      "required": ["id", "request_id", "slot", "model_id", "usage_complete", "status", "latency_ms"],
+      "properties": {
+        "id": { "type": "string" },
+        "request_id": { "type": "string" },
+        "slot": { "type": "string" },
+        "model_id": { "type": "string" },
+        "input_tokens": { "type": ["integer", "null"] },
+        "output_tokens": { "type": ["integer", "null"] },
+        "total_tokens": { "type": ["integer", "null"] },
+        "usage_complete": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["ok", "error"] },
+        "latency_ms": { "type": "integer", "minimum": 0 },
+        "error_code": { "type": "string" }
+      }
+    },
+    "QueryFact": {
+      "type": "object",
+      "required": ["request_id", "offering_id", "mode", "scope", "scope_key_hash", "status", "cache_hit", "latency_ms", "created_at", "completed_at"],
+      "properties": {
+        "request_id": { "type": "string" },
+        "idempotency_key": { "type": "string" },
+        "offering_id": { "type": "string" },
+        "mode": { "type": "string" },
+        "scope": { "type": "string" },
+        "scope_key_hash": { "type": "string" },
+        "status": { "type": "string" },
+        "answer": { "type": "string" },
+        "cache_hit": { "type": "boolean" },
+        "cache_entry_id": { "type": ["string", "null"] },
+        "cache_created_at": { "type": ["string", "null"], "format": "date-time" },
+        "usage": {},
+        "latency_ms": { "type": "integer", "minimum": 0 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "completed_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ModelTest": {
+      "type": "object",
+      "required": ["id", "model_id", "kind", "status", "latency_ms", "cost_confirmed", "created_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "model_id": { "type": "string" },
+        "kind": { "type": "string", "enum": ["reachability", "functional"] },
+        "status": { "type": "string", "enum": ["ok", "failed"] },
+        "error_code": { "type": "string" },
+        "latency_ms": { "type": "integer", "minimum": 0 },
+        "cost_confirmed": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" }
+      }
+    }
+  }
+}

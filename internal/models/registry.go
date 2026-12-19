@@ -9,6 +9,16 @@ import (
 	"sync"
 )
 
+// Provider 抽象运行时模型目录与快照解析能力，便于在 Engine 中替换默认内存 Registry。
+type Provider interface {
+	Models() []Model
+	Model(id string) *Model
+	DefaultID() string
+	Resolve(id string) (*Model, string)
+	ResolveForAnswer(id string, withImages bool) (*Model, string, *Model, string)
+	ResolveForMedia(id string, withImages, withAudios bool) (*Model, string, *Model, string, *Model, string)
+}
+
 type Registry struct {
 	mu        sync.RWMutex
 	models    []Model

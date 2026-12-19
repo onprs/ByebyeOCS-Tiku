@@ -1,0 +1,569 @@
+openapi: 3.1.0
+info:
+  title: ByebyeOCS-Tiku Bridge API
+  version: "1.0.0"
+  description: >
+    ByebyeOCS-Tiku 无 UI、零数据库驱动的跨语言 Sidecar HTTP 契约。
+    所有业务响应均遵循统一 JSON-Envelope（api_version / call_id / ok / data / error / meta）。
+    鉴权失败返回 HTTP 401 及 error.code="unauthorized"；
+    请求被客户端或带外取消（error.code="request_cancelled"，逻辑状态码 499）在 HTTP 传输层映射为 HTTP 409 Conflict 返回完整错误信封。
+servers:
+  - url: http://127.0.0.1:18093
+    description: 默认本地 Sidecar 监听地址（支持 unix:///path/to/socket）
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      summary: 服务存活探针（无需鉴权）
+      security: []
+      responses:
+        "200":
+          description: 服务存活
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, api_version]
+                properties:
+                  status: { type: string, const: ok }
+                  api_version: { type: string, const: v1 }
+  /v1/meta:
+    get:
+      summary: 获取运行时版本、协议、默认限制与内置目录概况
+      responses:
+        "200":
+          description: 成功返回 MetaInfo 信封
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/rpc:
+    post:
+      summary: 统一 JSON-Envelope 调度入口
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EnvelopeRequest" }
+      responses:
+        "200":
+          description: 执行成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+        "401":
+          description: Bearer 服务令牌无效（error.code="unauthorized"）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+        "409":
+          description: 冲突、模型已下架或请求已取消（request_cancelled 映射为 409）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+        "422":
+          description: 参数或题干校验失败
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/calls/{call_id}/cancel:
+    post:
+      summary: 协作式取消指定 call_id 的在途调用
+      parameters:
+        - name: call_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 取消结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/questions/prepare:
+    post:
+      summary: 题目规范化与媒体魔数校验
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/QuestionInput" }
+      responses:
+        "200":
+          description: 规范化元数据（PreparedQuestion）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/questions/cache-keys:
+    post:
+      summary: 计算确定性精确答案缓存键与音频转写缓存键
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CacheKeyInput" }
+      responses:
+        "200":
+          description: 缓存键集合（CacheKeys）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/answer/extract:
+    post:
+      summary: 从模型输出正文与推理内容中提取答案
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content, type]
+              properties:
+                content: { type: string }
+                reasoning: { type: string }
+                type: { type: string }
+                legacy: { type: boolean }
+      responses:
+        "200":
+          description: 提取结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/solve:
+    post:
+      summary: L1 无状态多模态作答（支持 JSON 与 multipart/form-data）
+      parameters:
+        - name: X-Call-ID
+          in: header
+          schema: { type: string }
+        - name: X-Timeout-MS
+          in: header
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SolveRequest" }
+          multipart/form-data:
+            schema:
+              type: object
+              required: [payload]
+              properties:
+                payload:
+                  type: string
+                  description: JSON 编码的 SolveRequest
+                images:
+                  type: array
+                  items: { type: string, format: binary }
+                audios:
+                  type: array
+                  items: { type: string, format: binary }
+      responses:
+        "200":
+          description: 作答结果与完整槽位用量（SolveResponse）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+        "409":
+          description: 模型停用或请求已取消（request_cancelled 映射为 409）
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/upstreams/reachability:
+    post:
+      summary: 0-token 上游连通性与认证检查
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EndpointSpec" }
+      responses:
+        "200":
+          description: 可达
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/upstreams/discover:
+    post:
+      summary: 读取上游只读模型目录（支持内置目录能力补全）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/EndpointSpec"
+                - type: object
+                  properties:
+                    enrich_vendor: { type: string }
+      responses:
+        "200":
+          description: 模型列表
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/upstreams/test:
+    post:
+      summary: 无状态执行端点连通性或功能性测试
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target, kind]
+              properties:
+                target: { $ref: "#/components/schemas/ModelSpec" }
+                kind: { type: string, enum: [reachability, functional] }
+                confirm_cost: { type: boolean }
+      responses:
+        "200":
+          description: 测试结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/catalog/info:
+    get:
+      summary: 查询内置模型能力快照概要
+      responses:
+        "200":
+          description: 目录概要
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/catalog/vendors:
+    get:
+      summary: 列出内置目录厂商
+      responses:
+        "200":
+          description: 厂商字典
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/catalog/vendors/{vendor}/models:
+    get:
+      summary: 列出指定厂商的内置模型能力条目
+      parameters:
+        - name: vendor
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 模型能力条目数组
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/catalog/lookup:
+    get:
+      summary: 查询单个模型能力画像
+      parameters:
+        - name: vendor
+          in: query
+          schema: { type: string }
+        - name: model
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 查询结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/catalog/enrich:
+    post:
+      summary: 批量补全已发现模型的能力与上下文窗口
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [models]
+              properties:
+                vendor: { type: string }
+                models:
+                  type: array
+                  items:
+                    type: object
+                    required: [id]
+                    properties:
+                      id: { type: string }
+                      display_name: { type: string }
+                      owned_by: { type: string }
+      responses:
+        "200":
+          description: 补全结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/engine/answer:
+    post:
+      summary: L2 有状态作答（需启动参数 --enable-engine）
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EngineAnswerRequest" }
+      responses:
+        "200":
+          description: 作答结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/engine/requests/{idempotency_key}:
+    get:
+      summary: 查询有状态幂等请求快照
+      parameters:
+        - name: idempotency_key
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 状态快照
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/engine/cache/invalidate:
+    post:
+      summary: 失效精确缓存并联动清理音频转写缓存
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                entry_id: { type: string }
+                cache_key: { type: string }
+                reason: { type: string }
+                actor: { type: string }
+      responses:
+        "200":
+          description: 失效结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/engine/registry:
+    put:
+      summary: 原子热替换有状态引擎的模型注册表与默认槽位
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [models]
+              properties:
+                models:
+                  type: array
+                  items: { $ref: "#/components/schemas/ModelSpec" }
+                default_model_id: { type: string }
+                caption_model_id: { type: string }
+                audio_model_id: { type: string }
+      responses:
+        "200":
+          description: 替换结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/engine/models:
+    get:
+      summary: 获取当前有状态注册表模型视图
+      responses:
+        "200":
+          description: 模型视图列表
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/engine/models/{model_id}/disabled:
+    put:
+      summary: 设置有状态引擎模型停用状态
+      parameters:
+        - name: model_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [disabled]
+              properties:
+                disabled: { type: boolean }
+      responses:
+        "200":
+          description: 更新成功
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+  /v1/engine/models/{model_id}/test:
+    post:
+      summary: 测试有状态注册表中的指定模型
+      parameters:
+        - name: model_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind]
+              properties:
+                kind: { type: string, enum: [reachability, functional] }
+                confirm_cost: { type: boolean }
+      responses:
+        "200":
+          description: 测试结果
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EnvelopeResponse" }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    QuestionInput:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string }
+        options: { type: string }
+        type: { type: string, enum: [single, multiple, judgement, completion, shortanswer, ""] }
+        images: { type: array, items: { type: string } }
+        audios: { type: array, items: { type: string } }
+        image_inputs: { type: array, items: { type: object } }
+        audio_inputs: { type: array, items: { type: object } }
+    ModelSpec:
+      type: object
+      required: [base_url, model]
+      properties:
+        id: { type: string }
+        display_name: { type: string }
+        protocol: { type: string, enum: [openai-chat, anthropic-messages, gemini-generate-content, ollama-chat, ""] }
+        vendor: { type: string }
+        base_url: { type: string }
+        api_key: { type: string }
+        model: { type: string }
+        vision: { type: boolean }
+        audio: { type: boolean }
+        tool_call: { type: boolean }
+        reasoning: { type: boolean }
+        reasoning_effort: { type: string }
+        context: { type: integer }
+        disabled: { type: boolean }
+        max_output_tokens: { type: integer }
+    EndpointSpec:
+      type: object
+      required: [protocol, base_url]
+      properties:
+        protocol: { type: string, enum: [openai-chat, anthropic-messages, gemini-generate-content, ollama-chat] }
+        base_url: { type: string }
+        api_key: { type: string }
+        vendor: { type: string }
+    CacheKeyInput:
+      type: object
+      required: [question, target]
+      properties:
+        question: { $ref: "#/components/schemas/QuestionInput" }
+        target: { $ref: "#/components/schemas/ModelSpec" }
+        caption_slot: { $ref: "#/components/schemas/ModelSpec" }
+        audio_slot: { $ref: "#/components/schemas/ModelSpec" }
+        cache_scope: { type: string, enum: [user, shared, ""] }
+        cache_scope_key: { type: string }
+        budget:
+          type: object
+          properties:
+            max_output_tokens: { type: integer }
+        cache_policy:
+          type: object
+          properties:
+            allow: { type: boolean }
+            ttl_days: { type: integer }
+        cache_key_mode: { type: string, enum: [v2, v1, ""] }
+    SolveRequest:
+      type: object
+      required: [question, target]
+      properties:
+        request_id: { type: string }
+        question: { $ref: "#/components/schemas/QuestionInput" }
+        target: { $ref: "#/components/schemas/ModelSpec" }
+        caption_slot: { $ref: "#/components/schemas/ModelSpec" }
+        audio_slot: { $ref: "#/components/schemas/ModelSpec" }
+        budget:
+          type: object
+          properties:
+            max_output_tokens: { type: integer }
+        cache_scope: { type: string, enum: [user, shared, ""] }
+        cache_scope_key: { type: string }
+        cache_policy:
+          type: object
+          properties:
+            allow: { type: boolean }
+            ttl_days: { type: integer }
+        cache_key_mode: { type: string, enum: [v2, v1, ""] }
+        precomputed_transcripts:
+          type: object
+          additionalProperties: { type: string }
+    EngineAnswerRequest:
+      type: object
+      required: [request_id, mode, question]
+      properties:
+        request_id: { type: string }
+        model_offering_id: { type: string }
+        mode: { type: string, enum: [cache_first, always_llm] }
+        cache_scope: { type: string, enum: [user, shared] }
+        cache_scope_key: { type: string }
+        question: { $ref: "#/components/schemas/QuestionInput" }
+        budget:
+          type: object
+          properties:
+            max_output_tokens: { type: integer }
+        cache_policy:
+          type: object
+          properties:
+            allow: { type: boolean }
+            ttl_days: { type: integer }
+    EnvelopeRequest:
+      type: object
+      required: [method]
+      properties:
+        api_version: { type: string, default: v1 }
+        call_id: { type: string }
+        method: { type: string }
+        timeout_ms: { type: integer }
+        payload: {}
+    EnvelopeResponse:
+      type: object
+      required: [api_version, ok, meta]
+      properties:
+        api_version: { type: string }
+        call_id: { type: string }
+        ok: { type: boolean }
+        data: {}
+        error:
+          type: object
+          required: [code, message, http_status, retryable]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            http_status: { type: integer }
+            retryable: { type: boolean }
+            details: { type: object }
+        meta:
+          type: object
+          required: [latency_ms]
+          properties:
+            latency_ms: { type: integer }

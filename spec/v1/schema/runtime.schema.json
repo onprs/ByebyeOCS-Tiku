@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/onprs/ByebyeOCS-Tiku/spec/v1/schema/runtime.schema.json",
+  "title": "TikuRuntime",
+  "description": "ByebyeOCS-Tiku 运行时配置、元信息、模型测试与目录查询契约",
+  "$defs": {
+    "LimitsConfig": {
+      "type": "object",
+      "properties": {
+        "max_images": { "type": "integer", "minimum": 0 },
+        "max_image_bytes": { "type": "integer", "minimum": 0 },
+        "max_image_pixels": { "type": "integer", "minimum": 0 },
+        "max_audios": { "type": "integer", "minimum": 0 },
+        "max_audio_bytes": { "type": "integer", "minimum": 0 },
+        "max_output_tokens": { "type": "integer", "minimum": 0 },
+        "concurrency": { "type": "integer", "minimum": 0 },
+        "timeout_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "CacheConfig": {
+      "type": "object",
+      "properties": {
+        "ttl_days": { "type": "integer", "minimum": 0 },
+        "max_ttl_days": { "type": "integer", "minimum": 0 },
+        "shared_enabled": { "type": "boolean" }
+      }
+    },
+    "ClientConfig": {
+      "type": "object",
+      "properties": {
+        "network_policy": { "type": "string", "enum": ["server_strict", "server_local_test", "client_system", ""] },
+        "allow_loopback": { "type": "boolean" },
+        "allow_fake_ip": { "type": "boolean" },
+        "allow_local_file_media": { "type": "boolean" },
+        "ca_file": { "type": "string" },
+        "ca_pem": { "type": "string" },
+        "timeout_ms": { "type": "integer", "minimum": 0 },
+        "max_response_bytes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "RuntimeConfig": {
+      "type": "object",
+      "properties": {
+        "client": { "$ref": "#/$defs/ClientConfig" },
+        "limits": { "$ref": "#/$defs/LimitsConfig" },
+        "cache": { "$ref": "#/$defs/CacheConfig" },
+        "prompt_version": { "type": "string" },
+        "normalization_version": { "type": "string" },
+        "cache_key_mode": { "type": "string", "enum": ["v2", "v1", ""] },
+        "enable_engine": { "type": "boolean" },
+        "models": { "type": "array", "items": { "$ref": "solver.schema.json#/$defs/ModelSpec" } },
+        "default_model_id": { "type": "string" },
+        "caption_model_id": { "type": "string" },
+        "audio_model_id": { "type": "string" }
+      }
+    },
+    "CatalogInfo": {
+      "type": "object",
+      "required": ["available", "vendor_count", "model_count"],
+      "properties": {
+        "available": { "type": "boolean" },
+        "generated": { "type": "string" },
+        "vendor_count": { "type": "integer", "minimum": 0 },
+        "model_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "MetaInfo": {
+      "type": "object",
+      "required": ["api_version", "abi_version", "protocols", "prompt_version", "normalization_version", "cache_key_mode", "network_policy", "engine_enabled", "limits", "catalog"],
+      "properties": {
+        "api_version": { "type": "string" },
+        "abi_version": { "type": "integer", "minimum": 1 },
+        "protocols": { "type": "array", "items": { "type": "string" } },
+        "prompt_version": { "type": "string" },
+        "normalization_version": { "type": "string" },
+        "cache_key_mode": { "type": "string", "enum": ["v2", "v1"] },
+        "network_policy": { "type": "string" },
+        "engine_enabled": { "type": "boolean" },
+        "limits": { "$ref": "#/$defs/LimitsConfig" },
+        "catalog": { "$ref": "#/$defs/CatalogInfo" }
+      }
+    }
+  }
+}
